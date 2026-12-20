@@ -8,7 +8,6 @@ program's own, and a small local model is sometimes wrong. [Same film as MP4](po
 
 - **Highlight a word, press Super+D**, and a small card explains it in the sentence you are reading.
 - **Runs on your own GPU**, or on the local model you already have (Ollama, LM Studio, llama.cpp or a GGUF file).
-- **Works in Arabic** as well as English.
 
 ## Install
 
