@@ -1,6 +1,6 @@
 # Watameen for Omarchy
 
-![Highlighting a word, pressing Super+D and reading the card, in English and then in Arabic](preview.gif)
+![Highlighting a word, pressing Super+D and reading the card](preview.gif)
 
 <sub>Recorded offscreen from the real build with its local model on a scratch install. The Super+D pill and the dragged
 box are staged: the reading page draws them to show the key press and the selection. The card and its answers are the
