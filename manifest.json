@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.elemri.watameen",
+  "name": "Watameen",
+  "version": "0.1.0",
+  "author": "elemri",
+  "license": "MIT",
+  "description": "Highlight a word, press Super+D, get its meaning in the sentence you are reading, in English or Arabic. Runs on your own GPU or a local model you already have. This widget shows whether Watameen is running and a dot when a newer release is out (one GitHub request a day). The widget is MIT; Watameen is a separate download.",
+  "category": "Productivity",
+  "tags": [
+    "ai",
+    "quickshell",
+    "bar"
+  ],
+  "contact": "watameen@elemri.com",
+  "repository": "https://github.com/elemri/watameen-omarchy",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Widget.qml"
+  },
+  "barWidget": {
+    "displayName": "Watameen",
+    "description": "Whether Watameen is running, and a dot when a newer release is out; a press opens the release page.",
+    "category": "Productivity",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "refreshIntervalSec": 15
+    },
+    "schema": [
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Check interval (seconds)",
+        "min": 5,
+        "max": 600,
+        "step": 5,
+        "defaultValue": 15
+      }
+    ]
+  }
+}
