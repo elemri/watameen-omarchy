@@ -1,0 +1,733 @@
+#!/usr/bin/env python3
+"""Prebuilt Omarchy installer. No source build, system package changes or privilege escalation."""
+from contextlib import contextmanager
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+DOWNLOADS = {'llama-cuda': ['https://github.com/ggml-org/llama.cpp/releases/download/b12457/llama-b12457-bin-ubuntu-cuda-12.8-x64.tar.gz', 'fd9637a722a4502f6e560891f2b96a44073ac12fd2c7affbed3c14fc20d39d67'], 'cudart': ['https://github.com/ggml-org/llama.cpp/releases/download/b12457/cudart-llama-b12457-bin-ubuntu-cuda-12.8-x64.tar.gz', '546226279899f1dba5cd07ca1648c8c6068f2f86670bfbe4f56e1d3ea7a366d6'], 'llama-vulkan': ['https://github.com/ggml-org/llama.cpp/releases/download/b12457/llama-b12457-bin-ubuntu-vulkan-x64.tar.gz', 'b202f0f6de49b204984da59c218b12678c1934386dfbf57ee33c0eee2070ee6b'], 'mmproj-F16.gguf': ['https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/mmproj-F16.gguf', 'cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864'], 'Qwen3.5-4B-Q4_K_M.gguf': ['https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf', '00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4'], 'gemma-4-e2b/gemma-4-E2B-it-mmproj.gguf': ['https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf/resolve/675cff42a74c774d6cb76f76d8eacb49b48c9b93/gemma-4-E2B-it-mmproj.gguf', '021059cce659fe7f9170d5599761d7bbaf644b798dab9503aca30dc43e6beb14'], 'gemma-4-e2b/gemma-4-E2B-it-q4_0.gguf': ['https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf/resolve/675cff42a74c774d6cb76f76d8eacb49b48c9b93/gemma-4-E2B_q4_0-it.gguf', 'fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634']}
+HERE = Path(__file__).resolve().parent
+HOME = Path.home()
+BIN = HOME / '.local/bin'
+SHARE = HOME / '.local/share/watameen'
+HYPR = Path(os.getenv('XDG_CONFIG_HOME', HOME / '.config')) / 'hypr'
+MODEL = SHARE / 'omarchy-model'
+RUN = Path(os.environ.get('XDG_RUNTIME_DIR', '/nonexistent')) / 'watameen'
+KEYS = {64: 'SUPER + D', 72: 'SUPER + ALT + D'}
+FILES = [BIN / 'watameen', BIN / 'watameend', HYPR / 'bindings.lua', HYPR / 'autostart.lua']
+RUNTIME_RECORD_LIMIT = 64
+EVENTS_TAIL_LIMIT = 2 * 1024 * 1024
+DOWNLOAD_ATTEMPTS = 5
+# curl exit codes that mean the partial file cannot be continued: 33 the server ignores ranges, 36 bad resume offset.
+CURL_CANNOT_RESUME = (33, 36)
+
+
+REASONING_ONLY = ('The connected model server only reasoned and gave no answer words. Turn its reasoning off '
+                  '(llama.cpp: llama-server --reasoning off) or choose another model, then run ./install again.')
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def read(*cmd, **kwargs):
+    return subprocess.check_output(cmd, text=True, timeout=20, **kwargs).strip()
+
+
+def digest(file):
+    with file.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+START, END = b'\n-- Watameen managed\n', b'-- End Watameen\n'
+# SHA-256 of the blocks version 0.1.0 wrote. Its state file recorded no block digests, so a re-install over 0.1.0
+# recognises its blocks by these before replacing them with the new version's.
+LEGACY_BLOCKS = {
+    ('bindings.lua', 'SUPER + D'): '5472c60bcee5e7893061a0f8e51a53b8d06820f93cc37d992f03f7042a842a2c',
+    ('bindings.lua', 'SUPER + ALT + D'): '5e1d344be3330abeb27b990a1ed10728b7e599119e9d767579d04d2dab4fae10',
+    ('autostart.lua', 'SUPER + D'): '1f551f1e9540c49c8fa4f435bcee0ef7110b37d495a693872875330ba61ba1ca',
+    ('autostart.lua', 'SUPER + ALT + D'): '1f551f1e9540c49c8fa4f435bcee0ef7110b37d495a693872875330ba61ba1ca',
+}
+
+
+def snippet(file, key):
+    return START + (HERE / file.name).read_bytes().replace(b'@KEY@', key.encode()) + END
+
+
+def installed_block(file, key, recorded):
+    """The one Watameen block in file if an installer of ours wrote it unedited (this version's, a recorded one or 0.1.0's), else None."""
+    data = file.read_bytes()
+    start = data.find(START)
+    end = data.find(END, start)
+    if start < 0 or end < 0 or data.count(START) != 1 or data.count(END) != 1:
+        return None
+    block = data[start:end + len(END)]
+    known = {hashlib.sha256(snippet(file, key)).hexdigest(), LEGACY_BLOCKS.get((file.name, key)), (recorded or {}).get(file.name)}
+    return block if hashlib.sha256(block).hexdigest() in known else None
+
+
+def d_codes():
+    # Physical binds are XKB keycodes. Check every reported keyboard and layout, not a US key position.
+    keyboards = json.loads(read('hyprctl', '-j', 'devices'))['keyboards']
+    require(keyboards and json.loads(read('hyprctl', '-j', 'getoption', 'input:kb_file')).get('str') in ('', '[[EMPTY]]'),
+            'Cannot verify a custom keyboard map.')
+    # Hyprland can translate bindings with the global map even when every device overrides it.
+    global_map = {}
+    for key in ('rules', 'model', 'layout', 'variant', 'options'):
+        value = json.loads(read('hyprctl', '-j', 'getoption', 'input:kb_' + key))['str']
+        global_map[key] = '' if value == '[[EMPTY]]' else value
+    lib = ctypes.CDLL('libxkbcommon.so.0')
+    ptr, uint = ctypes.c_void_p, ctypes.c_uint
+    def function(name, result, *args):
+        fn = getattr(lib, 'xkb_' + name)
+        fn.restype, fn.argtypes = result, args
+        return fn
+    context = function('context_new', ptr, uint)(2)  # XKB_CONTEXT_NO_ENVIRONMENT_NAMES
+    require(context, 'Cannot inspect keyboard layouts.')
+    codes = set()
+    try:
+        for kb in [global_map, *keyboards]:
+            names = (ctypes.c_char_p * 5)(*(kb[k].encode() for k in ('rules', 'model', 'layout', 'variant', 'options')))
+            keymap = function('keymap_new_from_names', ptr, ptr, ptr, uint)(context, names, 0)
+            require(keymap, 'Unknown keyboard layout.')
+            try:
+                if kb is not global_map:
+                    layout = kb['active_layout_index']
+                    name = function('keymap_layout_get_name', ctypes.c_char_p, ptr, uint)(keymap, layout)
+                    require(name and name.decode() == kb['active_keymap'], 'Keyboard layout changed or unknown.')
+                symbols = function('keymap_key_get_syms_by_level', ctypes.c_int, ptr, uint, uint, uint, ptr)
+                layouts = function('keymap_num_layouts', uint, ptr)(keymap)
+                syms = ctypes.POINTER(uint)()
+                found = set()
+                for code in range(function('keymap_min_keycode', uint, ptr)(keymap), function('keymap_max_keycode', uint, ptr)(keymap) + 1):
+                    for group in range(layouts):
+                        count = symbols(keymap, code, group, 0, ctypes.byref(syms))
+                        if any(syms[i] in (ord('d'), ord('D')) for i in range(count)):
+                            found.add(code)
+                require(found, 'No verified D key on this keyboard.')
+                codes.update(found)
+            finally:
+                function('keymap_unref', None, ptr)(keymap)
+    finally:
+        function('context_unref', None, ptr)(context)
+    return codes
+
+
+# Text-row letters after "bind" and the JSON field each one reports (Hyprland 0.54 to 0.56).
+FLAG_LETTERS = {'l': 'locked', 'm': 'mouse', 'r': 'release', 'e': 'repeat', 'n': 'non_consuming', 'a': 'auto_consuming',
+                'd': 'has_description', 'x': 'allow_input_capture'}
+# Hyprland 0.57 prints a bare "bind" head and a "flags:" line of these names instead, each with the JSON field that
+# reports it, or None where JSON reports it nowhere (submap_universal comes back as a quoted string, so it is not compared).
+# The description flag moved out of the text: only JSON's has_description still says whether a bind has one.
+FLAG_NAMES = {'locked': 'locked', 'release': 'release', 'repeat': 'repeat', 'long_press': 'longPress',
+              'non_consuming': 'non_consuming', 'auto_consuming': 'auto_consuming', 'transparent': None, 'ignore_mods': None,
+              'dont_inhibit': None, 'click': None, 'drag': None, 'submap_universal': None,
+              'allow_input_capture': 'allow_input_capture', 'device_inclusive': None, 'catch_all': 'catch_all', 'mouse': 'mouse'}
+TEXT_FIELDS = ('modmask', 'submap', 'key', 'keycode', 'catchall', 'description', 'dispatcher', 'arg')
+
+
+def binds():
+    """Return each active binding as its JSON row, its flag names and the physical key code it reads, if any.
+
+    Flag names are JSON field names for Hyprland 0.56 rows and FLAG_NAMES keys for 0.57 rows; both name the
+    description flag has_description.
+    """
+    bindings = json.loads(read('hyprctl', '-j', 'binds'))
+    require(isinstance(bindings, list) and bindings, 'Cannot verify active bindings.')
+    # Hyprland 0.56 leaves a physical key ("code:40") empty in JSON, with keycode 0; only the text rows name it.
+    # Pair them with the same ordered JSON rows and refuse anything the two do not agree on.
+    rows = [row for row in read('hyprctl', 'binds').split('\n\n') if row.strip()]
+    require(len(rows) == len(bindings), 'Cannot verify binding flags.')
+    result = []
+    for b, row in zip(bindings, rows):
+        lines = row.splitlines()
+        head = re.fullmatch(r'bind([a-z]*)', lines[0])
+        require(head and set(head[1]) <= FLAG_LETTERS.keys(), 'Unsupported binding flags.')
+        if not head[1] and len(lines) > 1 and lines[1].startswith('\tflags:'):
+            shown = lines.pop(1).removeprefix('\tflags:').removeprefix(' ')
+            names = shown.split(', ') if shown else []
+            require(len(set(names)) == len(names) and set(names) <= FLAG_NAMES.keys(), 'Unsupported binding flags.')
+            require(type(b.get('has_description')) is bool
+                    and all(b.get(field, False) is (name in names) for name, field in FLAG_NAMES.items() if field),
+                    'Bindings changed or unknown format.')
+            flags = frozenset(names) | ({'has_description'} if b['has_description'] else set())
+        else:
+            require(all(b.get(field, False) is (letter in head[1]) for letter, field in FLAG_LETTERS.items()),
+                    'Bindings changed or unknown format.')
+            flags = frozenset(FLAG_LETTERS[letter] for letter in head[1])
+        require(len(lines) == 1 + len(TEXT_FIELDS), 'Unsupported binding flags.')
+        fields = {}
+        for name, line in zip(TEXT_FIELDS, lines[1:]):
+            label, sep, value = line.removeprefix('\t').partition(':')
+            require(line.startswith('\t') and sep and label == name, 'Unsupported binding flags.')
+            fields[name] = value.removeprefix(' ')
+        require(type(b.get('keycode')) is int and type(b.get('modmask')) is int and isinstance(b.get('key'), str)
+                and type(b.get('catch_all')) is bool
+                and all(fields[k] == str(b.get(k)) for k in ('modmask', 'submap', 'keycode', 'description', 'dispatcher', 'arg'))
+                and fields['catchall'] == str(b['catch_all']).lower(),
+                'Bindings changed or unknown format.')
+        shown = fields['key'].split('+')[-1].strip().lower()
+        physical = re.fullmatch(r'code:(\d+)', shown)
+        if b['key']:
+            require(fields['key'] == b['key'], 'Bindings changed or unknown format.')
+            code = None
+        elif b['keycode']:
+            require(shown in ('', f"code:{b['keycode']}"), 'Inconsistent physical binding.')
+            code = b['keycode']
+        elif b['catch_all']:
+            require(shown in ('', 'catchall'), 'Inconsistent physical binding.')
+            code = None
+        else:
+            require(physical, 'Inconsistent physical binding.')
+            code = int(physical[1])
+        result.append((b, flags, code))
+    return result
+
+
+def shortcut(confirmed=None, *, removed=False):
+    bindings = binds()
+    used = set()
+    codes = d_codes()
+    state = SHARE / 'omarchy-installed.json'
+    record = json.loads(state.read_bytes()) if state.exists() else None
+    managed = record['key'] if record else None
+    owned = 0
+    for b, flags, code in bindings:
+        mask = b['modmask']
+        if b['key'].lower() != 'd' and code not in codes and not b['catch_all']:
+            continue
+        if (not mask or 'ignore_mods' in flags) and not b['catch_all'] and not b['submap']:
+            # Hyprland 0.56 reports ignore_mods nowhere, and such a bind fires on Super+D too. A D bind without
+            # modifiers is where it would be set, so treat one as taking both shortcuts; 0.57 names the flag.
+            used.update(KEYS)
+        elif (managed and KEYS.get(mask) == managed and b['description'] == 'Watameen' and b['key'].lower() == 'd'
+              and not b['submap'] and not b['keycode'] and not b['catch_all'] and flags == {'has_description'}
+              and b['dispatcher'] and re.fullmatch(r'[1-9][0-9]*', b['arg'])):
+            owned += 1
+        else:
+            used.add(mask)
+    if managed:
+        require(owned == 1 and managed in KEYS.values() and installed_block(FILES[2], managed, record.get('blocks'))
+                and all(KEYS.get(mask) != managed for mask in used), 'Missing or conflicting Watameen binding.')
+        return managed
+    if removed:
+        require(not any(b['description'] == 'Watameen' for b, _, _ in bindings), 'Watameen binding still active.')
+        return None
+    if 64 not in used:
+        return KEYS[64]
+    require(72 not in used, 'Both shortcuts are taken. Keeping bindings unchanged.')
+    if confirmed == KEYS[72]:
+        return confirmed
+    require(input('Super+D is taken. Use free Super+Alt+D instead? [y/N] ').lower() == 'y', 'Cancelled.')
+    return KEYS[72]
+
+
+def preflight():
+    require(platform.machine() == 'x86_64' and os.getenv('HYPRLAND_INSTANCE_SIGNATURE') and os.getenv('WAYLAND_DISPLAY'), 'Use x86-64 Omarchy in Hyprland.')
+    for name in ('hyprctl', 'grim', 'slurp', 'wl-paste', 'curl', 'timeout'):
+        require(shutil.which(name), f'Missing {name}')
+    require(Path('/usr/bin/curl').is_file(), 'Missing /usr/bin/curl')
+    ctypes.CDLL('libgtk4-layer-shell.so.0')
+    gtk = ctypes.CDLL('libgtk-4.so.1')
+    require(gtk.gtk_get_minor_version() >= 14, 'GTK 4.14 or later required.')
+    if not Path('/usr/bin/secret-tool').is_file() or not shutil.which('busctl') or subprocess.run(
+            ['busctl', '--user', '--list'], capture_output=True, timeout=5).stdout.find(b'org.freedesktop.secrets') < 0:
+        print('Secret Service unavailable. API keys cannot be kept; local answers, and a sign-in you choose in watameen setup, still work.')
+    for file in FILES[:2]:
+        source = HERE / file.name
+        require(source.is_file() and not source.is_symlink() and os.access(source, os.X_OK), f'Missing executable {file.name}')
+        require(b'WATAMEEN_MODEL_CLI=2' in source.read_bytes(), 'Both programs need model setup support.')
+        require('not found' not in read('ldd', source), f'Missing shared libraries for {file.name}')
+    return shortcut()
+
+
+def profile():
+    if os.environ.get('WATAMEEN_LOCAL_MODEL') != 'light' and shutil.which('nvidia-smi'):
+        try:
+            free = read('nvidia-smi', '--query-gpu=memory.free', '--format=csv,noheader,nounits')
+            if any(n.isdigit() and int(n) >= 6144 for n in free.splitlines()):
+                return 'cuda'
+        except subprocess.SubprocessError:
+            pass
+    ctypes.CDLL('libvulkan.so.1')
+    return 'light'
+
+
+def fetch(folder, name):
+    url, sha = DOWNLOADS[name]
+    file = folder / name
+    file.parent.mkdir(parents=True, exist_ok=True)
+    print('Downloading', name, flush=True)
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        # A reset connection (curl 56) is common on multi-gigabyte downloads; continue the partial file instead of
+        # rolling the whole installation back. -C - resumes from the bytes already on disk.
+        resume = ['-C', '-'] if file.exists() else []
+        result = subprocess.run(['/usr/bin/curl', '-q', '--proto', '=https', '--proto-redir', '=https', '-fL', *resume,
+                                 '--output', file, url])
+        if not result.returncode:
+            break
+        if result.returncode in CURL_CANNOT_RESUME:
+            file.unlink(missing_ok=True)
+        elif file.exists() and digest(file) == sha:
+            break  # The reset came after the last byte; resuming a complete file would fail with HTTP 416.
+        if attempt == DOWNLOAD_ATTEMPTS:
+            raise subprocess.CalledProcessError(result.returncode, 'curl')
+        print(f'Download interrupted (curl {result.returncode}). Retrying {attempt + 1}/{DOWNLOAD_ATTEMPTS}.', flush=True)
+        time.sleep(2 ** attempt)
+    require(digest(file) == sha, f'Corrupt download: {name}')
+    if not name.endswith('.gguf'):
+        archive = file.with_suffix('.tar.gz')
+        file.rename(archive)
+        with tarfile.open(archive) as tar:
+            tar.extractall(file, filter='data')
+        archive.unlink()
+
+
+def devices(folder, kind):
+    runtime = folder / ('llama-cuda' if kind == 'cuda' else 'llama-vulkan')
+    servers = list(runtime.glob('*/llama-server'))
+    require(len(servers) == 1, 'Incomplete model runtime.')
+    libs = [servers[0].parent, *(folder / 'cudart').glob('*')]
+    listing = read(servers[0], '--list-devices', env=dict(os.environ, LD_LIBRARY_PATH=':'.join(map(str, libs))))
+    prefix = 'CUDA' if kind == 'cuda' else 'Vulkan'
+    require(any(re.match(rf'\s*{prefix}\d+:', line) and not re.search('llvmpipe|software|lavapipe', line, re.I)
+                for line in listing.splitlines()), f'No usable {prefix} device. A local model is required.')
+
+
+def model(stage):
+    if MODEL.exists():
+        manifest = json.loads((MODEL / 'verified.json').read_text())
+        if manifest['downloads'] == DOWNLOADS and all((MODEL / k).is_file() and digest(MODEL / k) == v for k, v in manifest['files'].items()):
+            if not manifest.get('server'):
+                devices(MODEL, manifest['profile'])
+            return False
+    kind = profile()
+    stage.mkdir()
+    hybrid = kind == 'cuda' and any(p.read_text().strip() == '0x8086' for p in Path('/sys/class/drm').glob('card*/device/vendor'))
+    # The picker runs first: a model server already on this computer needs neither the llama.cpp runtime nor weights.
+    picker = [HERE / 'watameend', '--models', 'setup']
+    previous = subprocess.check_output([*picker, '--current'], text=True).strip()
+    selection = subprocess.check_output([*picker, '--install', kind], text=True)
+    print(selection, end='')
+    mode = selection.splitlines()[-1] if selection.strip() else None
+    preset = 'qwen' if kind == 'cuda' else 'gemma'
+    require(mode == f'accept:{preset}' or re.fullmatch(r'(custom|server):[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}', mode or ''), 'Could not determine the model choice.')
+    server = mode.startswith('server:')
+    choice = mode.split(':', 1)[1] if mode.startswith(('custom:', 'server:')) else None
+    if not server:
+        for name in DOWNLOADS:
+            if not name.endswith('.gguf') and ((name == 'llama-vulkan') == (kind == 'light') or hybrid):
+                fetch(stage, name)
+        devices(stage, kind)
+    for name in DOWNLOADS:
+        if not choice and name.endswith('.gguf') and name.startswith('gemma-4-e2b/') == (kind == 'light'):
+            fetch(stage, name)
+    files = {str(p.relative_to(stage)): digest(p) for p in stage.rglob('*') if p.is_file()}
+    (stage / 'verified.json').write_text(json.dumps(dict(downloads=DOWNLOADS, files=files, profile=kind, choice=choice, server=server)))
+    return previous, choice or preset, kind if not choice else None
+
+
+def _single(meta):
+    return stat.S_ISREG(meta.st_mode) and meta.st_uid == os.geteuid() and meta.st_nlink == 1
+
+
+def _open_run():
+    # Match src/util/private.rs::Dir::open: walk every segment with O_NOFOLLOW|O_DIRECTORY and require a 0700 directory.
+    raw = os.fsencode(RUN)
+    segments = raw.split(b'/')
+    require(raw.startswith(b'/') and b'\x00' not in raw and b'..' not in segments, 'Unsafe runtime directory.')
+    parts = [part for part in segments if part and part != b'.']
+    require(len(parts) >= 2, 'Unsafe runtime directory.')
+    uid = os.geteuid()
+    dfd = os.open(b'/', os.O_RDONLY | os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for index, part in enumerate(parts):
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC
+            if index < len(parts) - 1:
+                flags |= os.O_PATH
+            try:
+                nxt = os.open(part, flags, dir_fd=dfd)
+            except FileNotFoundError:
+                return None
+            except OSError as error:
+                raise RuntimeError('Unsafe runtime directory.') from error
+            os.close(dfd)
+            dfd = nxt
+            meta = os.fstat(dfd)
+            if index == len(parts) - 1:
+                require(stat.S_ISDIR(meta.st_mode) and meta.st_uid == uid and stat.S_IMODE(meta.st_mode) == 0o700,
+                        'Unsafe runtime directory.')
+            elif index == len(parts) - 2:
+                require(meta.st_uid == uid and not (meta.st_mode & 0o077),
+                        'Use a private XDG runtime directory without run overrides.')
+            else:
+                require(meta.st_uid in (uid, 0) and (not (meta.st_mode & 0o022) or bool(meta.st_mode & stat.S_ISVTX)),
+                        'Unsafe runtime directory.')
+        result, dfd = dfd, -1
+        return result
+    finally:
+        if dfd >= 0:
+            os.close(dfd)
+
+
+@contextmanager
+def _run_dir():
+    dfd = _open_run()
+    try:
+        yield dfd
+    finally:
+        if dfd is not None:
+            os.close(dfd)
+
+
+def _same_run(dfd):
+    current = _open_run()
+    if current is None:
+        return False
+    try:
+        a, b = os.fstat(dfd), os.fstat(current)
+        return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+    finally:
+        os.close(current)
+
+
+def _stat_single_at(dfd, name):
+    try:
+        meta = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise RuntimeError(f'Unsafe runtime entry: {name}') from error
+    require(_single(meta), f'Unsafe runtime entry: {name}')
+    return meta
+
+
+def _read_runtime(dfd, name, *, limit=None, tail=None):
+    for _ in range(5):
+        if _stat_single_at(dfd, name) is None:
+            return None
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC, dir_fd=dfd)
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise RuntimeError(f'Unsafe runtime entry: {name}') from error
+        try:
+            opened = os.fstat(fd)
+            require(_single(opened), f'Unsafe runtime entry: {name}')
+            current = _stat_single_at(dfd, name)
+            if current is None:
+                return None
+            if (opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino):
+                continue
+            cap = limit if limit is not None else tail + 1024 * 1024
+            skipped = False
+            if tail is not None and opened.st_size > tail:
+                os.lseek(fd, opened.st_size - tail, os.SEEK_SET)
+                skipped = True
+            chunks = []
+            total = 0
+            try:
+                while total <= cap:
+                    chunk = os.read(fd, min(65536, cap + 1 - total))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+            except OSError as error:
+                raise RuntimeError(f'Unsafe runtime entry: {name}') from error
+            after = os.fstat(fd)
+            require(_single(after), f'Unsafe runtime entry: {name}')
+            final = _stat_single_at(dfd, name)
+            if final is None:
+                return None
+            if (after.st_dev, after.st_ino) != (opened.st_dev, opened.st_ino) or (final.st_dev, final.st_ino) != (opened.st_dev, opened.st_ino):
+                continue
+            data = b''.join(chunks)
+            if limit is not None:
+                require(len(data) < limit, f'Invalid runtime entry: {name}')
+            elif skipped:
+                _, sep, rest = data.partition(b'\n')
+                data = rest if sep else b''
+            return data, after
+        finally:
+            os.close(fd)
+    raise RuntimeError(f'Runtime entry changed: {name}')
+
+
+def _daemon_in(dfd):
+    record = _read_runtime(dfd, 'daemon.pid', limit=RUNTIME_RECORD_LIMIT)
+    if record is None:
+        return None
+    text = record[0].strip()
+    require(re.fullmatch(rb'[1-9][0-9]*', text), 'Invalid daemon PID.')
+    pid = int(text)
+    require(1 < pid <= 0x7fffffff, 'Invalid daemon PID.')
+    require(_same_run(dfd), 'Runtime directory changed.')
+    proc = Path('/proc') / str(pid)
+    try:
+        if not proc.exists():
+            return None
+        require((proc / 'exe').samefile(BIN / 'watameend') and proc.owner() == HOME.owner(), 'Another daemon is active. Quit it first.')
+    except FileNotFoundError:
+        return None
+    return pid
+
+
+def daemon():
+    with _run_dir() as dfd:
+        return None if dfd is None else _daemon_in(dfd)
+
+
+def stop():
+    pid = daemon()
+    if pid:
+        fd = os.pidfd_open(pid)
+        try:
+            require(daemon() == pid, 'Daemon changed during installation.')
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+        finally:
+            os.close(fd)
+        for _ in range(100):
+            if not Path(f'/proc/{pid}').exists():
+                return
+            time.sleep(.1)
+        raise RuntimeError('Daemon is still running.')
+
+
+def start():
+    since = time.time_ns()
+    process = subprocess.Popen([BIN / 'watameen', '--watch'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, start_new_session=True)
+    deadline = time.monotonic() + 180
+    try:
+        while time.monotonic() < deadline:
+            require(process.poll() is None, 'Daemon failed to start.')
+            pid = process.pid
+            try:
+                with _run_dir() as dfd:
+                    if dfd is not None and _daemon_in(dfd) == pid:
+                        ack = _read_runtime(dfd, 'trigger.ack', limit=RUNTIME_RECORD_LIMIT)
+                        if ack and ack[1].st_mtime_ns >= since and re.fullmatch(rf'{pid}:[0-9]+'.encode(), ack[0].strip()):
+                            log = _read_runtime(dfd, 'events.log', tail=EVENTS_TAIL_LIMIT)
+                            if log and _same_run(dfd):
+                                for line in reversed(log[0].splitlines()):
+                                    try:
+                                        event = json.loads(line)
+                                    except ValueError:
+                                        continue
+                                    if event.get('ev') == 'llama' and event.get('pid') == pid and event.get('t', 0) >= since / 1e9 - .001:
+                                        if event.get('state') == 'ready' and event.get('warm') is True and process.poll() is None:
+                                            return
+                                        if event.get('state') == 'ready' and event.get('why') == 'reasoning':
+                                            raise RuntimeError(REASONING_ONLY)
+                                        break
+            except FileNotFoundError:
+                pass
+            time.sleep(.2)
+        raise RuntimeError('Daemon or local model did not become ready.')
+    except BaseException:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        raise
+
+
+def identity(path):
+    require(not any(p.is_symlink() for p in [path, *path.parents]), f'Not replacing symlink: {path}')
+    if not path.exists():
+        return None
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_mode & 0o777, stat.st_ctime_ns, digest(path)
+
+
+def model_identity(folder):
+    require(not folder.is_symlink(), 'Model location changed.')
+    if not folder.exists():
+        return None
+    return {p.relative_to(folder): (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns)
+            for p in [folder, *folder.rglob('*')] for st in [p.lstat()]}
+
+
+def replace(path, data, mode, expected):
+    if data is None:
+        require(identity(path) == expected, f'Changed during installation: {path}')
+        path.unlink(missing_ok=True)
+        return None
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(data)
+            f.flush()
+            tmp.chmod(mode)
+            written = tmp.stat()
+            require(identity(path) == expected, f'Changed during installation: {path}')
+            tmp.replace(path)
+            after = identity(path)
+            require(after and after[:3] == (written.st_dev, written.st_ino, mode) and after[-1] == hashlib.sha256(data).hexdigest(),
+                    f'Concurrent edit preserved: {path}')
+            return after
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def run(remove):
+    for path in [*FILES, MODEL, RUN, SHARE / 'omarchy-installed.json']:
+        require(path.is_absolute() and not any(p.is_symlink() for p in [path, *path.parents]), f'Not replacing symlink: {path}')
+    parent = RUN.parent.lstat() if os.getenv('XDG_RUNTIME_DIR') else None
+    require(parent and stat.S_ISDIR(parent.st_mode) and not any(os.getenv(n) for n in ('WATAMEEN_RUN', 'DEFINE_POPUP_RUN'))
+            and RUN == Path(os.environ['XDG_RUNTIME_DIR']) / 'watameen' and parent.st_uid == os.getuid()
+            and not parent.st_mode & 0o077, 'Use a private XDG runtime directory without run overrides.')
+    require(all(f.is_file() for f in FILES[2:]), 'Omarchy Lua configuration missing.')
+    state = SHARE / 'omarchy-installed.json'
+    def snapshot():
+        paths = [*FILES, state]
+        require(not any(p.is_symlink() for p in paths), 'Installation paths changed.')
+        return {p: identity(p) for p in paths}
+    before = snapshot()
+    old = json.loads(state.read_text()) if state.exists() else None
+    if remove:
+        require(old, 'No managed installation.')
+    key = old['key'] if remove else preflight()
+    changes, modes = {}, {}
+    for file in FILES[2:]:
+        block = snippet(file, key)
+        original = file.read_bytes()
+        if old:
+            found = installed_block(file, key, old.get('blocks'))
+            require(found, f'Keep existing edits in {file}; resolve the Watameen entry first.')
+            if remove:
+                changes[file] = original.replace(found, b'', 1)
+            elif found != block:
+                changes[file] = original.replace(found, block, 1)
+        else:
+            require(b'watameen' not in original.lower(), f'Keep existing edits in {file}; resolve the Watameen entry first.')
+            changes[file] = original + block
+    for file in FILES[:2]:
+        if old:
+            require(file.is_file() and digest(file) == old['bins'][file.name], f'Not replacing edited command: {file}')
+        changes[file] = None if remove else (HERE / file.name).read_bytes()
+    SHARE.mkdir(parents=True, exist_ok=True)
+    BIN.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=SHARE) as temp:
+        stage = Path(temp) / 'model'
+        prior_model = model_identity(MODEL)
+        picker = [HERE / 'watameend', '--models', 'setup']
+        switch = not remove and model(stage)
+        if switch:
+            previous, choice, preset_kind = switch
+        activated = False
+        next_model = model_identity(stage) if switch else None
+        # Several gigabytes may have downloaded since preflight. Do not overwrite a concurrent edit or bind a newly taken key.
+        require(snapshot() == before, 'Files changed during installation. Run again.')
+        if not remove:
+            require(shortcut(key) == key, 'Bindings changed during installation. Run again.')
+        backup = Path(tempfile.mkdtemp(prefix='omarchy-backup-', dir=SHARE))
+        print('Backup:', backup)
+        for file in [*FILES, state]:
+            if file.exists():
+                shutil.copy2(file, backup / file.name)
+        initial = old['initial'] if old else backup.name
+        originals = old['originals'] if old else {f.name: [before[f][-1], before[f][2]] if before[f] else None for f in FILES[:2]}
+        if remove:
+            require(re.fullmatch('omarchy-backup-[a-z0-9_]+', initial), 'Missing initial backup.')
+            original = SHARE / initial
+            require(original.is_dir() and not original.is_symlink(), 'Initial backup unavailable.')
+            for file in FILES[:2]:
+                prior = original / file.name
+                require(not prior.is_symlink(), 'Unexpected link in backup.')
+                expected = originals[file.name]
+                require(prior.exists() == (expected is not None), 'Initial backup does not match installation.')
+                if expected is not None:
+                    changes[file] = prior.read_bytes()
+                    require(hashlib.sha256(changes[file]).hexdigest() == expected[0], 'Initial backup changed.')
+                    modes[file] = expected[1]
+        changes[state] = None if remove else json.dumps(dict(key=key, initial=initial, originals=originals,
+                                             blocks={f.name: hashlib.sha256(snippet(f, key)).hexdigest() for f in FILES[2:]}, bins={f.name: digest(HERE / f.name) for f in FILES[:2]})).encode()
+        for file, record in before.items():
+            if record:
+                saved = backup / file.name
+                require(not saved.is_symlink() and saved.is_file() and digest(saved) == record[-1], 'Incomplete rollback backup.')
+        running = daemon()
+        stop()
+        changed = {}
+        moved_model = False
+        try:
+            require(snapshot() == before and model_identity(MODEL) == prior_model, 'Installation changed during shutdown.')
+            if switch:
+                if MODEL.exists():
+                    MODEL.rename(backup / 'model')
+                stage.rename(MODEL)
+                moved_model = True
+            for file, data in changes.items():
+                mode = modes.get(file, 0o755 if file in FILES[:2] else (before[file][2] if before[file] else 0o600))
+                changed[file] = replace(file, data, mode, before[file])
+            read('hyprctl', 'reload')
+            require(not read('hyprctl', 'configerrors'), 'Hyprland configuration errors after reload.')
+            require(shortcut(key, removed=remove) == (None if remove else key), 'Shortcut did not take effect.')
+            if switch:
+                args = ['--activate', preset_kind, previous] if preset_kind else ['--switch', previous, choice]
+                subprocess.run([*picker, *args], check=True)
+                activated = True
+            if not remove:
+                start()
+        except BaseException:
+            conflicts = []
+            if activated and subprocess.run([*picker, '--switch', choice, previous]).returncode:
+                conflicts.append('System 1')
+            for file in reversed(changed):
+                saved = backup / file.name
+                try:
+                    if before[file] is not None:
+                        require(not saved.is_symlink() and saved.is_file(), 'Missing backup.')
+                        contents = saved.read_bytes()
+                        require(hashlib.sha256(contents).hexdigest() == before[file][-1], 'Backup changed.')
+                        replace(file, contents, before[file][2], changed[file])
+                    else:
+                        replace(file, None, 0, changed[file])
+                except (OSError, RuntimeError):
+                    conflicts.append(file)
+            if switch:
+                if moved_model and model_identity(MODEL) == next_model:
+                    MODEL.rename(stage)
+                if (backup / 'model').exists() and not MODEL.exists() and not MODEL.is_symlink():
+                    (backup / 'model').rename(MODEL)
+                if model_identity(MODEL) != prior_model:
+                    conflicts.append(MODEL)
+            subprocess.run(['hyprctl', 'reload'], timeout=20)
+            require(not conflicts, f'Concurrent edits preserved. Recover prior files from {backup}: {conflicts}')
+            if running:
+                start()
+            raise
+    if not remove and not switch and (MODEL / 'verified.json').is_file():
+        # Reusing a verified bundle never implies consent to switch System 1.
+        manifest = json.loads((MODEL / 'verified.json').read_text())
+        kind = manifest['profile']
+        if not manifest.get('choice') and subprocess.run([HERE / 'watameend', '--models', 'setup', '--installed', kind]).returncode:
+            print('Model registration failed. Retry with watameen models probe auto.', file=sys.stderr)
+    print('Removed. Models, backups, key and local history retained.' if remove else f'Watameen: {key}. Optional: watameen setup')
+
+
+if __name__ == '__main__':
+    try:
+        require(sys.argv[1:] in ([], ['--remove']), 'Usage: ./install [--remove]')
+        run(bool(sys.argv[1:]))
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError, tarfile.TarError, EOFError) as error:
+        sys.exit(f'Watameen: {error}')
