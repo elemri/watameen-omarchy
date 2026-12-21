@@ -11,6 +11,9 @@ program's own, and a small local model is sometimes wrong. [Same film as MP4](po
 
 ## Install
 
+[Review the v0.1.0 installer](review/v0.1.0/) before running it. The download limits and companion terms in the
+[proposed v0.1.1 installer review](review/v0.1.1/) do not apply to the release below.
+
 Run these lines in a terminal inside your Hyprland session on x86-64 Omarchy. The second line checks the download
 against the SHA-256 printed here and stops everything after it if they differ:
 
