@@ -11,17 +11,18 @@ program's own, and a small local model is sometimes wrong. [Same film as MP4](po
 
 ## Install
 
-[Review the v0.1.0 installer](review/v0.1.0/) before running it. The download limits and companion terms in the
-[proposed v0.1.1 installer review](review/v0.1.1/) do not apply to the release below.
+Review the installer before you run it: the [0.1.0 installer](https://github.com/elemri/watameen-omarchy/tree/main/review/v0.1.0)
+and the [0.1.1 installer with its download limits and terms](https://github.com/elemri/watameen-omarchy/tree/main/review/v0.1.1).
+The 0.1.1 limits and terms apply only to an archive named 0.1.1; the install block below names the archive it checks.
 
 Run these lines in a terminal inside your Hyprland session on x86-64 Omarchy. The second line checks the download
 against the SHA-256 printed here and stops everything after it if they differ:
 
 ```bash
-curl -fLO https://github.com/elemri/watameen-omarchy/releases/download/v0.1.0/watameen-0.1.0-omarchy-x86_64.tar.gz &&
-echo "d2376e1e57647f7bf8e2ea4b8f3a81a7c5a2ce0e93c804d21875184b3b175a61  watameen-0.1.0-omarchy-x86_64.tar.gz" | sha256sum -c - &&
-tar -xzf watameen-0.1.0-omarchy-x86_64.tar.gz &&
-cd watameen-0.1.0-omarchy-x86_64 &&
+curl -fLO https://github.com/elemri/watameen-omarchy/releases/download/v0.1.1/watameen-0.1.1-omarchy-x86_64.tar.gz &&
+echo "dc781adb63154f58c5c3de0c228e22462808221113df6c918f0fac7962c1d529  watameen-0.1.1-omarchy-x86_64.tar.gz" | sha256sum -c - &&
+tar -xzf watameen-0.1.1-omarchy-x86_64.tar.gz &&
+cd watameen-0.1.1-omarchy-x86_64 &&
 ./install
 ```
 

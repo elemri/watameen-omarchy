@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.elemri.watameen",
   "name": "Watameen",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "elemri",
   "license": "MIT",
   "description": "Highlight a word, press Super+D, get its meaning in the sentence you are reading. Runs on your own GPU or a local model you already have. This widget shows whether Watameen is running and a dot when a newer release is out (one GitHub request a day). The widget is MIT; Watameen is a separate download.",
