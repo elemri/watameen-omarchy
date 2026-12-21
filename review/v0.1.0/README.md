@@ -18,7 +18,9 @@ tar -xOzf watameen-0.1.0-omarchy-x86_64.tar.gz watameen-0.1.0-omarchy-x86_64/TER
 
 The installer calls the closed-source `watameend` for model selection. It backs up affected files, installs `watameen` and `watameend` in `~/.local/bin`, adds Hyprland shortcut and autostart entries, reloads Hyprland and starts Watameen. It does not require sudo.
 
-Selecting a local server skips both the runtime and model downloads. Selecting a local GGUF skips the model download only. The installer checks each downloaded file against its SHA-256 in `DOWNLOADS` before use.
+Selecting a local server skips both the runtime and model downloads. Selecting a local GGUF skips the model download only. The installer checks each downloaded file against its SHA-256 in `DOWNLOADS` before use. It does not enforce the transfer limits in the [proposed v0.1.1 installer](../v0.1.1/).
+
+Both model presets below use the same [Apache License 2.0](../v0.1.1/MODEL-LICENSE.txt).
 
 - Runtime: [llama.cpp b12457](https://github.com/ggml-org/llama.cpp/releases/tag/b12457) ([MIT](https://github.com/ggml-org/llama.cpp/blob/b12457/LICENSE)), with CUDA or Vulkan libraries.
 - CUDA preset: [Unsloth’s Qwen3.5-4B GGUF](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/tree/e87f176479d0855a907a41277aca2f8ee7a09523), `Qwen3.5-4B-Q4_K_M.gguf` and `mmproj-F16.gguf` ([Apache 2.0](https://huggingface.co/Qwen/Qwen3.5-4B/blob/main/LICENSE)).

@@ -1,0 +1,177 @@
+Watameen for Omarchy - Terms of Use and Privacy Notice
+
+These terms apply only to Watameen for Omarchy v0.1.1.
+Contact: watameen@elemri.com
+
+1. Who these terms are with
+
+Watameen is written and published by elemri ("the author"), who owns its copyright. These terms are
+an agreement between you and the author for this Watameen for Omarchy archive and the programs, files
+and documents in it ("Watameen"). By installing or using Watameen you accept these terms. If you do
+not accept them, do not install or use it. Watameen is licensed to you, not sold.
+
+2. What you may do
+
+The author gives you, free of charge, a personal, non-exclusive, non-transferable licence to:
+
+  a. install and use Watameen on any computers you use, for personal use and for your work,
+     including work for your employer or clients;
+  b. get Watameen from its official releases published by elemri on GitHub (github.com/elemri);
+  c. share an unmodified copy of the official archive with others, free of charge, as long as
+     TERMS.txt and THIRD-PARTY.txt stay in it unchanged. The archive's SHA-256 published with the
+     official release lets anyone check that a copy is unmodified;
+  d. publish a package recipe (such as an AUR PKGBUILD) that downloads the official archive from the
+     official release, checks its SHA-256 and installs its files unchanged.
+
+Anyone who receives a copy gets their licence from the author under these terms, not from you.
+
+3. What you may not do
+
+Unless the author agrees in writing, or the law allows it despite this limit, you may not:
+
+  a. modify, translate or adapt Watameen, or make works based on it;
+  b. reverse engineer, decompile or disassemble Watameen, except to the extent applicable law
+     expressly allows this despite this limit;
+  c. remove, change or hide any copyright notice, these terms or THIRD-PARTY.txt;
+  d. sell, rent, lease or sublicense Watameen, charge any fee for a copy of it or for access to
+     it, or include it in a product or service you charge for;
+  e. repackage Watameen in any way not allowed in section 2, such as rebuilding its archive,
+     splitting or changing its files, or offering a modified copy as Watameen;
+  f. use Watameen to break the law or anyone else's rights.
+
+All rights not given in these terms stay with the author.
+
+4. Parts under other licences
+
+  a. Third-party open-source components built into Watameen are listed with their licences in
+     THIRD-PARTY.txt. Each is governed by its own licence, and nothing in these terms limits the
+     rights that licence gives you.
+  b. The installer downloads the llama.cpp runtime from GitHub. You may download the suggested Qwen
+     or Gemma weights from Hugging Face, choose other model weights, use local files or connect a
+     model server running on your own computer. The author does not distribute the runtime or model
+     weights. They are governed by their publishers' own licences and terms of use, which you accept
+     by installing or using them. Read them before you do. Before offering a download, the
+     installer and `watameen models setup` look for models already on your computer. That search
+     reads only this computer: local addresses (127.0.0.1) and files in your own folders. It sends
+     nothing off the computer.
+  c. Watameen works on the reader's computer with the local model. Optional checks use an AI you
+     choose in `watameen setup` or `watameen settings set ai`: your own API key for Anthropic, OpenAI or
+     Google (Gemini), or the command-line sign-in you already have for Claude or Codex. If
+     you add a key or turn on a sign-in, your use of that company's service, including what it stores,
+     costs and charges you and whether it may use what you send to train or improve its models, is
+     under your own agreement and settings with that company (for example Anthropic's Commercial Terms
+     of Service, OpenAI's API terms or the Google Gemini API terms, and each privacy policy). The
+     author is not party to those agreements and never receives your key. Each provider's key is its own
+     item in your desktop keyring with its own permissions, and you can remove any of them at any time
+     with `watameen setup`.
+
+5. Privacy notice
+
+The author is the controller for the personal data described here and can be reached at
+watameen@elemri.com. Watameen has no account, advertising, analytics or tracking, and the author
+sells no data. What leaves your computer is exactly this list:
+
+  a. Downloads at installation or later. The installer downloads the runtime from GitHub. When you
+     request model files, Watameen contacts Hugging Face or the HTTPS site you choose. Each site
+     contacted, including any site a download redirects to, sees the request and your IP address
+     under its own privacy policy. Watameen does not include your highlights, screenshots or
+     questions in download requests.
+  b. Optional checks with the AI you choose (off until you add a key or choose a sign-in and turn
+     them on in `watameen setup`; change the AI later with `watameen settings set ai claude|codex|gemini`).
+     Only the AI you have chosen receives anything, and only the company of that AI:
+       - Anthropic (Claude), OpenAI (Codex) or Google (Gemini), through your own API key for that company;
+       - or, if you choose a sign-in instead of a key, the command-line tool you already use
+         (`claude` or `codex`), which sends it to the same company under your own plan.
+     A check sends the highlighted word or phrase, the local answer and at most one known sentence
+     around it; a follow-up question you type also sends your question. Web lookup, a separate
+     permission, sends only the word, its language and fixed instructions. With a key, Anthropic and
+     OpenAI are asked to search only dictionary sites on Watameen's own list; Google's search cannot be
+     limited that way, so Watameen shows only a result whose link, found by one request without your key
+     to the redirect address Google returns, leads to a site on the list. With a Codex sign-in, Watameen asks the
+     tool to search once (the tool decides how many searches it runs, and each counts against your
+     plan) and shows only excerpts of listed sites; Claude and Antigravity sign-ins
+     do no lookup. What a search service contacts is its own affair: the company may pass the search to
+     its search partners, and the limit to listed sites applies to what Watameen shows. No screenshot, window title, page, history or web address
+     is sent. This data goes straight from your computer to the company of your chosen AI under your
+     own agreement with it; the author never receives it. What the company does with it is its own
+     rule: Anthropic and OpenAI do not train on API requests by default, but may keep them for a
+     period. Google's free Gemini API tier, and consumer plans such as a Google or ChatGPT account
+     used through a sign-in, may use what you send to improve their models, depending on the settings
+     you have with them; a paid Gemini API key is not used that way. Read the company's terms before
+     you choose it. You move from a key to a sign-in only in `watameen setup`, which asks
+     first. From a sign-in, `watameen settings set ai` refuses another company: run `watameen setup`
+     again, or `watameen settings set ai_way key` to choose a key explicitly. A key is billed by the
+     company per request; a sign-in uses the allowance of your plan.
+  c. Feedback with F (off until you turn it on). When you send a comment, these go to the author's
+     feedback service at watameen.elemri.com: the words you type (up to 2,000 characters), the
+     highlight and answer the card showed (up to 300 and 1,500 characters), the kind of card, the
+     Watameen version, the kind of desktop (such as Hyprland) and the card's language. For a comment
+     on an answer to a question you typed, the highlight is left empty, even for a comment queued
+     earlier: the answer is attached and your question is not, though the answer may quote it. The
+     service runs on Cloudflare, which sees your computer's internet address and uses it to limit how
+     often comments arrive. The service files the comment as a private issue in the author's GitHub
+     repository and keeps no internet address or identifier with it. The author reads these comments,
+     sometimes with the help of AI tools such as Anthropic's Claude, which then receive the comment,
+     only to fix and improve Watameen. Do not write personal details in a comment.
+
+  d. Update check by the optional Omarchy bar widget (installed separately from github.com/elemri/watameen-omarchy,
+     not by this archive; without it nothing makes this request). Once a day, and once when the bar starts, the widget
+     asks GitHub's latest-release endpoint for that repository whether a newer release exists, to show a dot. GitHub
+     sees one request a day with your network address, under its own privacy policy, and no reading: no highlight,
+     screenshot, question or setting is sent. Watameen itself never checks for updates.
+
+Everything else stays on your computer: highlights, screenshots, text read through accessibility,
+answers, the press history (off unless you turn it on with `watameen settings set memory on`), model
+speed tests, which talk only to a model server on your own computer, a comment waiting to be sent,
+and logs, which keep timings and counts, not text. Removing Watameen with `./install --remove`
+leaves your local data and the downloaded model in place; the README says how to delete them.
+
+The legal basis for feedback is your consent: a comment is sent only because you choose to send it,
+you may stop at any time by turning F off, and Watameen works the same if you never send one.
+Cloudflare and GitHub may handle a comment outside your country, including outside Saudi Arabia,
+such as in the United States. The author keeps a comment only as long as it is needed to improve
+Watameen, then deletes it. You may ask at watameen@elemri.com to know what the author holds about
+you, to get a copy, to have it corrected, or to have your comments deleted; quote the comment's
+words or date so it can be found, since the author keeps no identifier. The author answers within 30
+days. If you live in Saudi Arabia you may also complain to the Saudi Data and Artificial
+Intelligence Authority (SDAIA). Watameen is not meant for children under 13.
+
+6. Updates and support
+
+The author may release new versions, change Watameen or stop making it, and has no duty to provide
+updates or support. Watameen never updates itself. A new version may carry new terms; the terms in
+each archive apply to that version.
+
+7. No warranty
+
+Watameen is provided "as is" and "as available", without any warranty, express or implied, including
+warranties of merchantability, fitness for a particular purpose, accuracy and non-infringement, to
+the fullest extent the law allows. Its explanations are written by AI models and can be wrong,
+incomplete or out of date. Do not rely on them for medical, legal, financial, safety or other
+important decisions.
+
+8. Limitation of liability
+
+To the fullest extent the law allows, the author is not liable for any indirect, incidental,
+special or consequential loss, or for loss of data, profit, business or goodwill, arising from
+Watameen or these terms, and the author's total liability for all claims is limited to fifty US
+dollars (USD 50). Nothing in these terms limits liability for fraud, intentional harm or gross
+negligence, or any other liability or consumer right that the law does not allow to be limited.
+
+9. Ending these terms
+
+These terms last until they end. You may end them at any time by removing Watameen and deleting
+your copies. They end automatically if you break them; you must then stop using Watameen and delete
+your copies. Sections 3, 4, 7, 8, 10 and 11 continue after these terms end.
+
+10. Governing law
+
+These terms are governed by the laws of the Kingdom of Saudi Arabia, and the competent courts of the
+Kingdom of Saudi Arabia decide any dispute about them. If you live elsewhere, protections that your
+own country's law does not allow to be excluded still apply to you.
+
+11. General
+
+If any part of these terms cannot be enforced, the rest still applies. If the author does not
+enforce a part right away, the author can still enforce it later. These terms are the whole
+agreement between you and the author about Watameen. This English text is the only official text.

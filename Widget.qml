@@ -1,7 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
-import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Shows whether Watameen's daemon runs for this user, and a dot when GitHub's
@@ -201,7 +201,7 @@ BarWidget {
     width: 6
     height: 6
     radius: 3
-    color: Color.accent
+    color: Commons.Color.accent
     anchors.top: parent.top
     anchors.right: parent.right
     anchors.topMargin: 2
