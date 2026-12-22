@@ -5,7 +5,7 @@
   "version": "0.1.1",
   "author": "elemri",
   "license": "MIT",
-  "description": "Highlight a word, press Super+D, get its meaning in the sentence you are reading. Runs on your own GPU or a local model you already have. This widget shows whether Watameen is running and a dot when a newer release is out (one GitHub request a day). The widget is MIT; Watameen is a separate download.",
+  "description": "Ask “What does this mean?” anywhere with Super+D. Highlight a word or phrase on a website, in a PDF or in any app, then press the shortcut. Watameen explains it in context so you can quickly grasp difficult ideas without losing your place. For a screenshot, press Super+D with nothing selected and draw a box around the part you want explained.",
   "category": "Productivity",
   "tags": [
     "ai",
