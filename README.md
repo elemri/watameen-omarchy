@@ -1,13 +1,21 @@
 # Watameen for Omarchy
 
-![Highlighting a word, pressing Super+D and reading the card](preview.gif)
+![A puzzled reader, then the word bank explained beside a river and in a loan application](preview.gif)
 
-<sub>Recorded offscreen from the real build with its local model on a scratch install. The Super+D pill and the dragged
-box are staged: the reading page draws them to show the key press and the selection. The card and its answers are the
-program's own, and a small local model is sometimes wrong. [Same film as MP4](post.mp4).</sub>
+<sub>An illustration, not a recording: the sentences and answers were written to show the idea. Real answers come from a
+model and can be wrong. [Same animation as MP4](post.mp4).</sub>
 
-- **Highlight a word, press Super+D**, and a small card explains it in the sentence you are reading.
-- **Runs on your own GPU**, or on the local model you already have (Ollama, LM Studio, llama.cpp or a GGUF file).
+Ask “What does this mean?” anywhere with Super+D. Highlight a word or phrase on a website, in a PDF or in any app, then press the shortcut. Watameen explains it in context so you can quickly grasp difficult ideas without losing your place. For a screenshot, press Super+D with nothing selected and draw a box around the part you want explained.
+
+## Before you install
+
+- **Watameen is a separate download.** This repository is its bar widget, which is optional and only shows Watameen's
+  status. The widget alone cannot answer anything; [Install](#install) below gets Watameen itself.
+- **Computer:** x86-64 Omarchy and a GPU that runs CUDA 12.8 (NVIDIA) or Vulkan. [Dependencies](#dependencies) lists
+  the rest.
+- **Model:** the installer uses a local model you already have (Ollama, LM Studio, llama.cpp or a GGUF file). If it
+  finds none, it downloads one of about 4.2 to 4.4 GB.
+- **Screenshots** need a model that understands pictures.
 
 ## Install
 
@@ -99,3 +107,6 @@ day, asking GitHub whether a newer release exists (see Privacy).
 
 The widget in this repository is under the MIT license in [LICENSE](LICENSE). Watameen itself, the archive on the
 release page, is proprietary and comes under the `TERMS.txt` inside that archive; the MIT license does not cover it.
+
+The wallpaper in [preview.png](preview.png) is from the Jade Horse theme for Omarchy, used under its
+[MIT notice](THIRD-PARTY-NOTICES.md). The window, document and answer drawn over it are an illustration.
