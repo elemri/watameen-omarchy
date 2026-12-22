@@ -1,6 +1,8 @@
 # Watameen for Omarchy
 
-![A puzzled reader, then the word bank explained beside a river and in a loan application](preview.gif)
+![A puzzled reader asks “What does that even mean?!!” Below, a river bank is the river’s edge, and the bank that approved a loan is the lender.](preview.png)
+
+![Super+D explains bank beside a river, then in a loan. In a PDF about the Moon, a second check corrects a wrong first answer when Enter is pressed. A box drawn around a diagram gets an explanation, D adds detail, and Tab opens a follow-up question answered with a coin experiment.](preview.gif)
 
 <sub>An illustration, not a recording: the sentences and answers were written to show the idea. Real answers come from a
 model and can be wrong. [Same animation as MP4](post.mp4).</sub>
@@ -108,5 +110,6 @@ day, asking GitHub whether a newer release exists (see Privacy).
 The widget in this repository is under the MIT license in [LICENSE](LICENSE). Watameen itself, the archive on the
 release page, is proprietary and comes under the `TERMS.txt` inside that archive; the MIT license does not cover it.
 
-The wallpaper in [preview.png](preview.png) is from the Jade Horse theme for Omarchy, used under its
-[MIT notice](THIRD-PARTY-NOTICES.md). The window, document and answer drawn over it are an illustration.
+The wallpaper in [preview.gif](preview.gif), [post.mp4](post.mp4) and [stills/moon.png](stills/moon.png) is from the
+Jade Horse theme for Omarchy, used under its [MIT notice](THIRD-PARTY-NOTICES.md). The windows, documents and answers
+drawn over it are an illustration.

@@ -2,7 +2,7 @@
 
 ## Jade Horse theme for Omarchy
 
-The wallpaper shown in `preview.png` is from [omarchy-jade-horse-theme](https://github.com/dhh/omarchy-jade-horse-theme).
+The wallpaper shown in `preview.gif`, `post.mp4` and `stills/moon.png` is from [omarchy-jade-horse-theme](https://github.com/dhh/omarchy-jade-horse-theme).
 
 ```text
 MIT License
