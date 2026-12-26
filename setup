@@ -170,6 +170,8 @@ fi
 
 cd "$folder"
 exec python3 - "$yes" "$mode" "$terms" 3<&0 <<'PY'
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -185,6 +187,9 @@ import time
 import tomllib
 import urllib.request
 
+# Keep the verified release cache free of __pycache__ files so verify_cache stays exact.
+sys.dont_write_bytecode = True
+
 YES = sys.argv[1] == "1"
 MODE = sys.argv[2]
 TERMS = sys.argv[3]
@@ -197,6 +202,48 @@ MODELS_REG = SHARE / "models"
 NOT_CHAT = ("embed", "mmproj", "rerank", "bert", "whisper")
 OLLAMA_BUDGET = 1.5
 LMS_TIMEOUT = 0.4
+
+_DEFER_SIGNALS = False
+_PENDING_SIGNAL = 0
+_ACTIVE_PROC: subprocess.Popen | None = None
+_FORWARDED_CANCEL = False
+_INSTALL_MOD = None
+
+
+def load_install_module():
+    global _INSTALL_MOD
+    if _INSTALL_MOD is None:
+        loader = importlib.machinery.SourceFileLoader("watameen_install", str(Path("./install").resolve()))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        if spec is None:
+            raise RuntimeError("Could not load verified installer module.")
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        _INSTALL_MOD = mod
+    return _INSTALL_MOD
+
+
+def forward_cancel_once():
+    global _FORWARDED_CANCEL
+    if _ACTIVE_PROC is not None and _ACTIVE_PROC.poll() is None and not _FORWARDED_CANCEL:
+        _FORWARDED_CANCEL = True
+        try:
+            _ACTIVE_PROC.send_signal(signal.SIGINT)
+        except OSError:
+            pass
+
+
+def _on_signal(signum, _frame):
+    global _PENDING_SIGNAL
+    _PENDING_SIGNAL = signum
+    forward_cancel_once()
+    if not _DEFER_SIGNALS:
+        raise KeyboardInterrupt
+
+
+signal.signal(signal.SIGINT, _on_signal)
+signal.signal(signal.SIGTERM, _on_signal)
+signal.signal(signal.SIGHUP, _on_signal)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -623,13 +670,8 @@ def saved_layer1() -> str:
 
 
 def read_running_pid() -> int | None:
-    run_dir = Path(os.environ.get("XDG_RUNTIME_DIR", "/nonexistent")) / "watameen"
-    pid_file = run_dir / "daemon.pid"
-    if not pid_file.is_file():
-        return None
     try:
-        pid = int(pid_file.read_text(encoding="utf-8").strip())
-        return pid if Path(f"/proc/{pid}").exists() else None
+        return load_install_module().daemon()
     except Exception:
         return None
 
@@ -651,8 +693,8 @@ def read_settings_state() -> dict[str, str]:
 
 
 def verify_running_daemon(expected_ids: set[str], expected_profile: str | None = None):
-    # Confirm the installed CLI setting, live daemon PID, and the daemon's own
-    # settings.state (pid and layer1) match the requested role.
+    # Check settings.state as well as --current because settings.toml can change
+    # without the running daemon reloading it.
     installed_cli = HOME / ".local/bin/watameend"
     cli = str(installed_cli) if installed_cli.is_file() and os.access(installed_cli, os.X_OK) else "./watameend"
     current = subprocess.check_output([cli, "--models", "setup", "--current"], text=True, stderr=subprocess.DEVNULL).strip()
@@ -679,6 +721,7 @@ def verify_running_daemon(expected_ids: set[str], expected_profile: str | None =
 
 
 def run_install(choice_kind: str, model_id: str, expected_ids: set[str], expected_profile: str | None = None, expected_preset: str | None = None) -> str:
+    global _DEFER_SIGNALS, _ACTIVE_PROC, _FORWARDED_CANCEL
     # 0.1.1's model() returns False whenever omarchy-model exists and verified.json
     # matches, reusing the prior bundle and warming the previously saved System 1.
     # Park the entire bundle only when the new choice needs missing weights or
@@ -698,82 +741,51 @@ def run_install(choice_kind: str, model_id: str, expected_ids: set[str], expecte
     switched_from: str | None = None
     proc: subprocess.Popen | None = None
     master: int | None = None
-    forwarded_cancel = False
     restored = False
 
-    def forward_cancel_once():
-        nonlocal forwarded_cancel
-        if proc is not None and proc.poll() is None and not forwarded_cancel:
-            forwarded_cancel = True
-            try:
-                proc.send_signal(signal.SIGINT)
-            except OSError:
-                pass
-
-    def restore():
+    def restore() -> bool:
         nonlocal restored
         if restored:
-            return
+            return True
         restored = True
         if backup_dir is not None and backup_dir.exists() and not MODEL_DIR.exists():
             backup_dir.rename(MODEL_DIR)
+        conflict = False
         if switched_from is not None:
             res = subprocess.run(["./watameend", "--models", "setup", "--switch", desired_id, switched_from],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if res.returncode != 0 and saved_layer1() != switched_from:
-                subprocess.run(["./watameend", "--models", "use", switched_from],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        # If a working daemon was running before this failed switch, ensure it is
-        # running again with its prior live role (not a candidate role restarted by ./install).
-        if was_running:
-            want_role = switched_from or prior_live_role
-            live_pid = read_running_pid()
-            live_state = read_settings_state() if live_pid is not None else {}
-            role_matches = (
-                live_pid is not None
+                conflict = True
+                sys.stderr.write("Watameen: Preserved a newer model choice made during setup.\n")
+        if not was_running or conflict:
+            return not conflict
+        # Confirm or safely restart the prior daemon via the verified installer's
+        # own daemon/stop/start checks (never signaling an unverified PID).
+        want_role = switched_from or prior_live_role
+        inst = load_install_module()
+        live_pid = read_running_pid()
+        live_state = read_settings_state() if live_pid is not None else {}
+        if (live_pid is not None
                 and live_state.get("pid") == str(live_pid)
-                and (not want_role or live_state.get("layer1") == want_role)
-            )
-            if not role_matches:
-                installed_cli = HOME / ".local/bin/watameend"
-                installed_bin = HOME / ".local/bin/watameen"
-                if live_pid is not None and want_role and installed_cli.is_file() and os.access(installed_cli, os.X_OK):
-                    subprocess.run([str(installed_cli), "--models", "use", want_role],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    end = time.monotonic() + 5.0
-                    while time.monotonic() < end:
-                        st = read_settings_state()
-                        if st.get("pid") == str(live_pid) and st.get("layer1") == want_role:
-                            return
-                        time.sleep(0.1)
-                live_pid = read_running_pid()
-                if live_pid is not None:
-                    try:
-                        os.kill(live_pid, signal.SIGTERM)
-                    except OSError:
-                        pass
-                    end = time.monotonic() + 10.0
-                    while time.monotonic() < end and read_running_pid() is not None:
-                        time.sleep(0.1)
-                if installed_bin.is_file() and os.access(installed_bin, os.X_OK):
-                    subprocess.Popen([str(installed_bin), "--watch"], stdin=subprocess.DEVNULL,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-                    end = time.monotonic() + 20.0
-                    while time.monotonic() < end:
-                        npid = read_running_pid()
-                        if npid is not None:
-                            st = read_settings_state()
-                            if st.get("pid") == str(npid) and (not want_role or st.get("layer1") == want_role):
-                                break
-                        time.sleep(0.2)
+                and (not want_role or live_state.get("layer1") == want_role)):
+            return True
+        try:
+            inst.stop()
+            inst.start()
+        except Exception as exc:
+            sys.stderr.write(f"Watameen: Could not restart the prior daemon: {exc}\n")
+            return False
+        npid = read_running_pid()
+        if npid is None:
+            return False
+        end = time.monotonic() + 5.0
+        while time.monotonic() < end:
+            st = read_settings_state()
+            if st.get("pid") == str(npid) and (not want_role or st.get("layer1") == want_role):
+                return True
+            time.sleep(0.1)
+        return False
 
-    def handle_sig(signum, _frame):
-        forward_cancel_once()
-        raise KeyboardInterrupt
-
-    old_int = signal.signal(signal.SIGINT, handle_sig)
-    old_term = signal.signal(signal.SIGTERM, handle_sig)
-    old_hup = signal.signal(signal.SIGHUP, handle_sig)
     try:
         if need_stage and MODEL_DIR.is_dir() and not MODEL_DIR.is_symlink():
             backup_dir = SHARE / f"omarchy-model.setup-bak.{os.getpid()}"
@@ -794,10 +806,12 @@ def run_install(choice_kind: str, model_id: str, expected_ids: set[str], expecte
         attrs = termios.tcgetattr(slave)
         attrs[3] &= ~termios.ECHO
         termios.tcsetattr(slave, termios.TCSANOW, attrs)
+        _FORWARDED_CANCEL = False
         proc = subprocess.Popen(
             ["./install"], stdin=slave, stdout=slave, stderr=slave, env=env,
             close_fds=True, start_new_session=True,
         )
+        _ACTIVE_PROC = proc
         os.close(slave)
 
         in_picker = False
@@ -907,24 +921,27 @@ def run_install(choice_kind: str, model_id: str, expected_ids: set[str], expecte
         m = re.search(r"Watameen:\s*(SUPER \+ ALT \+ D|SUPER \+ D)\b", out_tail)
         return "Super+Alt+D" if (m and "ALT" in m.group(1)) else "Super+D"
     except BaseException:
-        if proc is not None and proc.poll() is None:
-            forward_cancel_once()
-            # Allow ./install's own 20 s reload + up to 180 s daemon restart rollback to finish.
-            try:
-                proc.wait(timeout=220)
-            except subprocess.TimeoutExpired:
-                proc.terminate()
+        # Defer further signals until ./install finishes unwinding and restore() completes.
+        _DEFER_SIGNALS = True
+        try:
+            if proc is not None and proc.poll() is None:
+                forward_cancel_once()
+                # Allow ./install's own 20 s reload + up to 180 s daemon restart rollback to finish.
                 try:
-                    proc.wait(timeout=10)
+                    proc.wait(timeout=220)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
-        restore()
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+            restore()
+        finally:
+            _DEFER_SIGNALS = False
         raise
     finally:
-        signal.signal(signal.SIGINT, old_int)
-        signal.signal(signal.SIGTERM, old_term)
-        signal.signal(signal.SIGHUP, old_hup)
+        _ACTIVE_PROC = None
         if master is not None:
             os.close(master)
 
@@ -940,70 +957,73 @@ def entry_vision_ok(model_id: str) -> bool:
         return False
 
 
-def remove_owned_entry(model_id: str, entry_sha: str | None, owned_source: dict | None = None):
+def remove_owned_entry(model_id: str, entry_sha: str | None):
+    if not entry_sha:
+        return
     d = MODELS_REG / model_id
     ef = d / "entry.toml"
     if (d / "downloads.toml").exists() or not ef.is_file():
         return
-    if entry_sha:
-        try:
-            if file_sha256(str(ef)) != entry_sha:
-                return
-        except OSError:
+    try:
+        if file_sha256(str(ef)) != entry_sha:
             return
-    elif owned_source is not None:
-        # Interrupted mid-registration before hashing entry.toml: remove only if the
-        # entry's source positively matches what this attempt just wrote.
-        try:
-            src = tomllib.loads(ef.read_text(encoding="utf-8")).get("source", {})
-        except Exception:
-            return
-        if owned_source["kind"] == "file":
-            if (src.get("kind") != "local"
-                    or src.get("model", {}).get("path") != owned_source["target"]
-                    or (src.get("mmproj") or {}).get("path", "") != owned_source["mmproj"]):
-                return
-        else:
-            if (src.get("kind") != "server"
-                    or src.get("endpoint") != owned_source["target"]
-                    or src.get("model") != owned_source["server_model"]):
-                return
-    else:
+    except OSError:
         return
     subprocess.run(["./watameend", "--models", "remove", model_id],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def run_cli_guarded(cmd: list[str]) -> tuple[int, str, str]:
+    global _DEFER_SIGNALS, _ACTIVE_PROC, _FORWARDED_CANCEL
+    _FORWARDED_CANCEL = False
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    _ACTIVE_PROC = p
+    try:
+        out, err = p.communicate()
+        return p.returncode, out, err
+    except BaseException:
+        _DEFER_SIGNALS = True
+        try:
+            forward_cancel_once()
+            p.communicate(timeout=30)
+        except Exception:
+            p.kill()
+            p.wait()
+        finally:
+            _DEFER_SIGNALS = False
+        raise
+    finally:
+        _ACTIVE_PROC = None
+
+
 def register_and_install(rec: dict, want_vision: bool) -> str:
+    global _DEFER_SIGNALS
     install_kind = rec["kind"]
     target = rec["target"]
     mmproj = rec["mmproj"]
     server_model = rec["fallback_id"] or rec["name"]
     created_id: str | None = None
     created_sha: str | None = None
-    owned_source: dict | None = None
 
     def connect_into_guard(endpoint: str) -> str:
-        nonlocal created_id, created_sha, owned_source
+        nonlocal created_id, created_sha
         existing = find_existing_entry("server", endpoint, "", server_model)
         if existing:
             mid = existing
         else:
             print(f"Connecting to {rec['name']} in {rec['app']}...", flush=True)
             mid = free_model_id(rec["name"])
-            created_id = mid
-            owned_source = dict(kind="server", target=endpoint, mmproj="", server_model=server_model)
-            res = subprocess.run(["./watameend", "--models", "connect", mid, endpoint, server_model],
-                                 capture_output=True, text=True)
-            if res.returncode != 0:
-                sys.stderr.write(res.stderr or res.stdout)
+            rc, out, err = run_cli_guarded(["./watameend", "--models", "connect", mid, endpoint, server_model])
+            if rc != 0:
+                sys.stderr.write(err or out)
                 sys.exit(1)
             ef = MODELS_REG / mid / "entry.toml"
-            created_sha = file_sha256(str(ef)) if ef.is_file() else None
+            if ef.is_file():
+                created_id = mid
+                created_sha = file_sha256(str(ef))
 
         if want_vision and not entry_vision_ok(mid):
-            subprocess.run(["./watameend", "--models", "probe", mid],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            run_cli_guarded(["./watameend", "--models", "probe", mid])
             if created_id == mid:
                 ef = MODELS_REG / mid / "entry.toml"
                 created_sha = file_sha256(str(ef)) if ef.is_file() else None
@@ -1021,33 +1041,39 @@ def register_and_install(rec: dict, want_vision: bool) -> str:
                 model_id = existing
             else:
                 model_id = free_model_id(rec["name"])
-                created_id = model_id
-                owned_source = dict(kind="file", target=target, mmproj=mmproj, server_model=server_model)
                 print(f"Registering {rec['name']}...", flush=True)
                 cmd = ["./watameend", "--models", "add", model_id, target]
                 if mmproj:
                     cmd.extend(["--mmproj", mmproj])
-                res = subprocess.run(cmd, capture_output=True, text=True)
-                if res.returncode != 0:
-                    remove_owned_entry(created_id, None, owned_source)
-                    created_id = created_sha = owned_source = None
+                rc, out, err = run_cli_guarded(cmd)
+                if rc != 0:
                     if rec["fallback"]:
                         print(f"Could not open the model file directly; connecting to {rec['app']} instead...", flush=True)
                         install_kind = "server"
                         model_id = connect_into_guard(rec["fallback"])
                     else:
-                        sys.stderr.write(res.stderr or res.stdout)
+                        sys.stderr.write(err or out)
                         sys.exit(1)
                 else:
                     ef = MODELS_REG / model_id / "entry.toml"
-                    created_sha = file_sha256(str(ef)) if ef.is_file() else None
+                    if ef.is_file():
+                        created_id = model_id
+                        created_sha = file_sha256(str(ef))
         else:
             model_id = connect_into_guard(target)
 
         return run_install(install_kind, model_id, {model_id})
     except BaseException:
-        if created_id:
-            remove_owned_entry(created_id, created_sha, owned_source)
+        _DEFER_SIGNALS = True
+        try:
+            # Remove only an entry demonstrably created and unchanged by this attempt,
+            # and only if the active or live daemon is not still pointing at it.
+            if created_id and created_sha:
+                st = read_settings_state()
+                if saved_layer1() != created_id and st.get("layer1") != created_id:
+                    remove_owned_entry(created_id, created_sha)
+        finally:
+            _DEFER_SIGNALS = False
         raise
 
 
