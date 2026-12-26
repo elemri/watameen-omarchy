@@ -2,8 +2,8 @@ MIT License
 
 Copyright (c) 2026 elemri
 
-This license covers only the Omarchy widget in this repository: manifest.json,
-Widget.qml, README.md and preview.png. Watameen itself, the program distributed
+This license covers only the Omarchy plugin in this repository: manifest.json,
+Widget.qml, setup, README.md and preview.png. Watameen itself, the program distributed
 as release archives, is proprietary software under the TERMS.txt inside each
 archive, and nothing in this license grants rights to it.
 
