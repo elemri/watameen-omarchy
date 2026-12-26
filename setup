@@ -681,7 +681,10 @@ def free_model_id(raw: str) -> str:
 
 def saved_layer1() -> str:
     try:
-        return subprocess.check_output(["./watameend", "--models", "setup", "--current"], text=True, stderr=subprocess.DEVNULL).strip()
+        return subprocess.check_output(
+            ["./watameend", "--models", "setup", "--current"],
+            text=True, stderr=subprocess.DEVNULL, start_new_session=True,
+        ).strip()
     except Exception:
         return ""
 
@@ -714,7 +717,10 @@ def verify_running_daemon(expected_ids: set[str], expected_profile: str | None =
     # without the running daemon reloading it.
     installed_cli = HOME / ".local/bin/watameend"
     cli = str(installed_cli) if installed_cli.is_file() and os.access(installed_cli, os.X_OK) else "./watameend"
-    current = subprocess.check_output([cli, "--models", "setup", "--current"], text=True, stderr=subprocess.DEVNULL).strip()
+    current = subprocess.check_output(
+        [cli, "--models", "setup", "--current"],
+        text=True, stderr=subprocess.DEVNULL, start_new_session=True,
+    ).strip()
     if current not in expected_ids:
         raise RuntimeError(f"Expected saved model in {sorted(expected_ids)}, found {current or 'unknown'}.")
     if expected_profile is not None:
@@ -773,7 +779,7 @@ def run_install(choice_kind: str, model_id: str, expected_ids: set[str], expecte
             for _ in range(5):
                 res = subprocess.run(
                     ["./watameend", "--models", "setup", "--switch", desired_id, switched_from],
-                    capture_output=True, text=True,
+                    capture_output=True, text=True, start_new_session=True,
                 )
                 if res.returncode == 0 or "Another model operation is running" not in (res.stderr + res.stdout):
                     break
@@ -1006,7 +1012,7 @@ def remove_owned_entry(model_id: str, entry_sha: str | None):
     except OSError:
         return
     subprocess.run(["./watameend", "--models", "remove", model_id],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def run_cli_isolated(cmd: list[str]) -> tuple[int, str, str]:
