@@ -22,9 +22,9 @@ BarWidget {
   readonly property bool updateAvailable: installedVersion !== null && latestVersion !== null
     && compareVersions(latestVersion, installedVersion) > 0
   readonly property string homeDir: Quickshell.env("HOME") || ""
-  // False until setup has put the reader in the user's programs folder.
+  // Start true so the bar does not flash "Set up Watameen" before the first probe finishes.
   property bool installed: true
-  readonly property bool needsSetup: !installed && status === "missing"
+  readonly property bool needsSetup: !installed
   readonly property string setupScript: decodeURIComponent(Qt.resolvedUrl("setup").toString().replace(/^file:\/\//, ""))
   // "checking", "running", "missing" or "unknown" (the check failed or ran past its deadline).
   property string status: "checking"
@@ -47,6 +47,7 @@ BarWidget {
   }
 
   function check() {
+    if (homeDir !== "" && !installProbe.running) installProbe.running = true
     if (uid === "") {
       status = "unknown"
       return
@@ -54,7 +55,6 @@ BarWidget {
     if (probe.running) return
     timedOut = false
     pending = true
-    if (homeDir !== "" && !installProbe.running) installProbe.running = true
     probe.running = true
     deadline.restart()
   }
@@ -197,7 +197,6 @@ BarWidget {
     onTriggered: root.check()
   }
 
-  // One plain next step until Watameen is set up; the icon takes its place afterwards.
   WidgetButton {
     id: setupButton
     visible: root.needsSetup

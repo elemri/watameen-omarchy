@@ -1,7 +1,4 @@
 #!/bin/bash
-# Finishes setting up Watameen: gets the pinned release archive, verifies its
-# SHA-256 before extracting, checks for a vision-capable local AI without
-# loading models, asks one plain question, and runs the release's own ./install.
 set -euo pipefail
 
 version=0.1.1
@@ -10,39 +7,119 @@ name="watameen-$version-omarchy-x86_64"
 url="https://github.com/elemri/watameen-omarchy/releases/download/v$version/$name.tar.gz"
 terms="https://github.com/elemri/watameen-omarchy/blob/main/review/v$version/TERMS.txt"
 home="${XDG_DATA_HOME:-$HOME/.local/share}/watameen-app"
+archive="$home/$name.tar.gz"
 folder="$home/$name"
+caller_discover="${WATAMEEN_DISCOVER:-1}"
 
 yes=0
 remove=0
+mode=""
 for arg in "$@"; do
   case "$arg" in
     --yes) yes=1 ;;
+    --use-existing)
+      if [[ -n $mode && $mode != existing ]]; then
+        echo "Choose either --use-existing or --download, not both." >&2
+        exit 2
+      fi
+      mode=existing
+      ;;
+    --download)
+      if [[ -n $mode && $mode != download ]]; then
+        echo "Choose either --use-existing or --download, not both." >&2
+        exit 2
+      fi
+      mode=download
+      ;;
     --remove) remove=1 ;;
     -h|--help)
-      echo "Usage: setup [--yes | --remove]"
-      echo "  --yes     Accept the default choice without keyboard input."
-      echo "  --remove  Remove Watameen and restore its shortcuts."
+      echo "Usage: setup [--yes [--use-existing | --download] | --remove]"
+      echo "  --yes           Run without keyboard input (requires --use-existing or --download when a local vision AI is found)."
+      echo "  --use-existing  Use a vision-capable local AI already on this computer."
+      echo "  --download      Download Watameen's suggested local model."
+      echo "  --remove        Remove Watameen and restore its shortcuts."
       exit 0
       ;;
     *)
       echo "Unknown option: $arg" >&2
-      echo "Usage: setup [--yes | --remove]" >&2
+      echo "Usage: setup [--yes [--use-existing | --download] | --remove]" >&2
       exit 2
       ;;
   esac
 done
 
+mkdir -p "$home"
+lock_dir="${XDG_RUNTIME_DIR:-$home}"
+[[ -d $lock_dir && -w $lock_dir ]] || lock_dir="$home"
+exec 9>"$lock_dir/watameen-setup.lock"
+if ! flock -n 9; then
+  echo "Watameen setup is already running in another window." >&2
+  exit 1
+fi
+
+# Verify cached files against the SHA-256-pinned archive before executing any
+# cached binary or installer.
+verify_cache() {
+  python3 - "$archive" "$folder" "$sha256" "$name" <<'PY'
+import hashlib, os, sys, tarfile
+from pathlib import Path
+
+archive, folder, expected_sha, top = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+if not archive.is_file() or archive.is_symlink():
+    sys.exit(1)
+with archive.open("rb") as f:
+    if hashlib.file_digest(f, "sha256").hexdigest() != expected_sha:
+        sys.exit(1)
+if not folder.is_dir() or folder.is_symlink():
+    sys.exit(1)
+with tarfile.open(archive, "r:gz") as tf:
+    prefix = top + "/"
+    for member in tf.getmembers():
+        if not member.isfile():
+            continue
+        if not member.name.startswith(prefix):
+            sys.exit(1)
+        rel = Path(member.name[len(prefix):])
+        if rel.is_absolute() or ".." in rel.parts:
+            sys.exit(1)
+        target = folder / rel
+        if target.is_symlink() or not target.is_file():
+            sys.exit(1)
+        extracted = tf.extractfile(member)
+        if extracted is None:
+            sys.exit(1)
+        want = hashlib.file_digest(extracted, "sha256").hexdigest()
+        with target.open("rb") as f:
+            have = hashlib.file_digest(f, "sha256").hexdigest()
+        if want != have:
+            sys.exit(1)
+for req in ("install", "watameend"):
+    p = folder / req
+    if not (p.is_file() and os.access(p, os.X_OK)):
+        sys.exit(1)
+PY
+}
+
 if (( remove )); then
-  if [[ ! -x $folder/install ]]; then
-    echo "Watameen is not set up here." >&2
+  installed_state="$HOME/.local/share/watameen/omarchy-installed.json"
+  if [[ ! -e $installed_state && ! -e "$HOME/.local/bin/watameen" ]]; then
+    echo "Watameen is not installed."
+    exit 0
+  fi
+  if ! verify_cache; then
+    echo "Cached Watameen release files are missing or changed. Cannot run ./install --remove safely." >&2
     exit 1
   fi
   cd "$folder"
   exec ./install --remove
 fi
 
-mkdir -p "$home"
-if [[ ! -x $folder/install ]]; then
+if [[ -e $folder || -e $archive ]]; then
+  if ! verify_cache; then
+    echo "Cached Watameen release files do not match the reviewed release. Remove $home and try again." >&2
+    exit 1
+  fi
+else
   echo "Getting Watameen $version (3.5 MB)..."
   work=$(mktemp -d "$home/.new-XXXXXX")
   trap 'rm -rf "${work:-}"' EXIT
@@ -53,13 +130,18 @@ if [[ ! -x $folder/install ]]; then
     exit 1
   fi
   tar -xzf "$work/$name.tar.gz" -C "$work"
-  if [[ ! -x $work/$name/install ]]; then
+  if [[ ! -x $work/$name/install || ! -x $work/$name/watameend ]]; then
     echo "The downloaded archive is incomplete. Nothing was installed." >&2
     exit 1
   fi
+  mv "$work/$name.tar.gz" "$archive"
   mv "$work/$name" "$folder"
   rm -rf "$work"
   trap - EXIT
+  if ! verify_cache; then
+    echo "Extracted Watameen release files failed verification. Nothing was installed." >&2
+    exit 1
+  fi
 fi
 
 cd "$folder"
@@ -71,40 +153,64 @@ if free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/de
 fi
 if [[ $kind == cuda ]]; then
   suggested="Qwen3.5 4B (4.2 GB)"
+  preset="qwen"
 else
   suggested="Gemma 4 E2B (4.3 GB)"
+  preset="gemma"
 fi
 
-# Inspect local Ollama and LM Studio endpoints (read-only, 0.5 s timeout, loads
-# nothing) and local model folders so we can register a vision model's files
-# directly and keep Watameen working when those apps are closed.
-detected=$(python3 - <<'PY'
+# Respect WATAMEEN_DISCOVER=0 before probing local endpoints or model folders.
+detected=""
+if [[ $caller_discover != 0 ]]; then
+  detected=$(python3 - <<'PY'
 import json
 import os
 from pathlib import Path
+import time
 import urllib.request
 
 NOT_CHAT = ("embed", "mmproj", "rerank", "bert", "whisper")
-TIMEOUT = 0.5
+OLLAMA_BUDGET = 1.5
+LMS_TIMEOUT = 0.4
 
-def is_chat(name: str) -> bool:
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+# Direct loopback opener: ignores environment proxies and never follows redirects.
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+def is_chat(name) -> bool:
+    if not isinstance(name, str):
+        return False
     low = name.lower()
     return bool(name) and len(name) <= 200 and all(ord(c) >= 32 for c in name) and not any(w in low for w in NOT_CHAT)
 
-def http_json(url: str, body: dict | None = None):
+def is_remote_ollama(name: str, *records) -> bool:
+    low = name.lower()
+    if ":cloud" in low or low.endswith("-cloud") or low.startswith("cloud/"):
+        return True
+    for rec in records:
+        if isinstance(rec, dict) and (rec.get("remote_host") or rec.get("remote_model")):
+            return True
+    return False
+
+def http_json(url: str, timeout: float, body: dict | None = None):
+    if timeout <= 0.02:
+        return None
     data = json.dumps(body).encode() if body is not None else None
     headers = {"Content-Type": "application/json"} if data is not None else {}
     req = urllib.request.Request(url, data=data, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        with OPENER.open(req, timeout=timeout) as resp:
             if resp.status == 200:
                 return json.loads(resp.read(1 << 20))
     except Exception:
         return None
     return None
 
-def safe_blob(root: Path, digest: str) -> Path | None:
-    if not digest.startswith("sha256:"):
+def safe_blob(root: Path, digest) -> Path | None:
+    if not isinstance(digest, str) or not digest.startswith("sha256:"):
         return None
     hexpart = digest[7:]
     if len(hexpart) != 64 or not all(c in "0123456789abcdefABCDEF" for c in hexpart):
@@ -117,6 +223,11 @@ def safe_blob(root: Path, digest: str) -> Path | None:
     except OSError:
         return None
     return None
+
+def fmt_gb(val) -> str:
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or val <= 0:
+        return ""
+    return f"{val / 1e9:.1f}"
 
 def scan_ollama_files():
     roots = []
@@ -153,6 +264,8 @@ def scan_ollama_files():
                     data = json.loads(entry.read_text(encoding="utf-8"))
                 except Exception:
                     continue
+                if not isinstance(data, dict):
+                    continue
                 layers = data.get("layers")
                 if not isinstance(layers, list):
                     continue
@@ -162,7 +275,7 @@ def scan_ollama_files():
                     if not isinstance(layer, dict):
                         continue
                     mtype = layer.get("mediaType")
-                    digest = layer.get("digest", "")
+                    digest = layer.get("digest")
                     if mtype == "application/vnd.ollama.image.model" and model_blob is None:
                         model_blob = safe_blob(root, digest)
                     elif mtype == "application/vnd.ollama.image.projector" and mmproj_blob is None:
@@ -179,7 +292,7 @@ def scan_ollama_files():
                     full = "/".join(parts[:-1]) + f":{tag}"
                 else:
                     continue
-                if not is_chat(base) or full in models:
+                if not is_chat(base) or is_remote_ollama(full, data) or full in models:
                     continue
                 size = model_blob.stat().st_size + (mmproj_blob.stat().st_size if mmproj_blob else 0)
                 models[full] = (str(model_blob), str(mmproj_blob) if mmproj_blob else "", size)
@@ -212,128 +325,170 @@ def scan_lms_files():
     vision = []
     text_only = []
     for folder, files in by_dir.items():
-        mmproj = next((p for p in files if "mmproj" in p.name.lower()), None)
-        for path in files:
-            if "mmproj" in path.name.lower() or not is_chat(path.name):
-                continue
+        mmprojs = [p for p in files if "mmproj" in p.name.lower()]
+        models_in_dir = [p for p in files if "mmproj" not in p.name.lower() and is_chat(p.name)]
+        for path in models_in_dir:
             try:
                 real = path.resolve(strict=True)
                 size = real.stat().st_size
                 if size < (1 << 20):
                     continue
-                real_mm = mmproj.resolve(strict=True) if mmproj else None
             except OSError:
                 continue
+            # Require an unambiguous mmproj pairing: either one chat model + one mmproj in the folder,
+            # or an mmproj filename that shares the model's leading token.
+            matched_mm = None
+            if len(mmprojs) == 1 and len(models_in_dir) == 1:
+                matched_mm = mmprojs[0]
+            elif mmprojs:
+                stem = path.stem.lower().split("-")[0]
+                if len(stem) >= 4:
+                    cands = [m for m in mmprojs if stem in m.name.lower()]
+                    if len(cands) == 1:
+                        matched_mm = cands[0]
+            real_mm = None
+            if matched_mm is not None:
+                try:
+                    real_mm = matched_mm.resolve(strict=True)
+                except OSError:
+                    real_mm = None
+            entry = {
+                "name": path.name,
+                "hint": str(folder.relative_to(base)).lower(),
+                "model": str(real),
+                "mmproj": str(real_mm) if real_mm else "",
+                "size": size + (real_mm.stat().st_size if real_mm else 0),
+            }
             if real_mm:
-                vision.append({
-                    "name": path.name,
-                    "hint": str(folder.relative_to(base)).lower(),
-                    "model": str(real),
-                    "mmproj": str(real_mm),
-                    "size": size + real_mm.stat().st_size,
-                })
+                vision.append(entry)
             else:
-                text_only.append(path.name)
+                text_only.append(entry)
     return vision, text_only
 
+def match_lms_entry(mid: str, entries: list[dict]) -> int | None:
+    low = mid.lower()
+    for idx, finfo in enumerate(entries):
+        if low in finfo["name"].lower() or low in finfo["hint"] or finfo["name"].lower().startswith(low):
+            return idx
+    return None
+
+# Row format: (kind, app, display_name, size_gb, target_path_or_url, mmproj_path, fallback_url, fallback_model_id)
 vision_rows = []
 text_rows = []
 
 ollama_files = scan_ollama_files()
 seen_ollama = set()
-tags = http_json("http://127.0.0.1:11434/api/tags")
+ollama_deadline = time.monotonic() + OLLAMA_BUDGET
+tags = http_json("http://127.0.0.1:11434/api/tags", min(0.4, ollama_deadline - time.monotonic()))
 if isinstance(tags, dict) and isinstance(tags.get("models"), list):
     for item in tags["models"]:
-        name = item.get("name", "") if isinstance(item, dict) else ""
-        if not is_chat(name):
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if not is_chat(name) or is_remote_ollama(name, item):
+            continue
+        rem = ollama_deadline - time.monotonic()
+        show = http_json("http://127.0.0.1:11434/api/show", min(0.4, rem), {"model": name}) if rem > 0.05 else None
+        if is_remote_ollama(name, item, show):
+            seen_ollama.add(name)
+            continue
+        finfo = ollama_files.get(name)
+        if show is None:
+            # Lookup timed out or failed: keep verified local projector files instead of downgrading to text-only.
+            if finfo and finfo[1]:
+                seen_ollama.add(name)
+                vision_rows.append(("file", "Ollama", name, fmt_gb(finfo[2]), finfo[0], finfo[1], "http://127.0.0.1:11434/v1", name))
             continue
         seen_ollama.add(name)
-        show = http_json("http://127.0.0.1:11434/api/show", {"model": name})
-        caps = show.get("capabilities", []) if isinstance(show, dict) else []
+        caps = show.get("capabilities") if isinstance(show, dict) else None
         has_vision = isinstance(caps, list) and "vision" in caps
         if has_vision:
-            finfo = ollama_files.get(name)
             if finfo and finfo[1]:
-                vision_rows.append(("file", "Ollama", name, f"{finfo[2] / 1e9:.1f}", finfo[0], finfo[1], "http://127.0.0.1:11434/v1"))
+                vision_rows.append(("file", "Ollama", name, fmt_gb(finfo[2]), finfo[0], finfo[1], "http://127.0.0.1:11434/v1", name))
             else:
-                size = item.get("size", 0) or 0
-                vision_rows.append(("server", "Ollama", name, f"{size / 1e9:.1f}" if size else "", "http://127.0.0.1:11434/v1", "", ""))
+                vision_rows.append(("server", "Ollama", name, fmt_gb(item.get("size")), "http://127.0.0.1:11434/v1", "", "", name))
         else:
-            text_rows.append(("Ollama", name))
+            if finfo:
+                text_rows.append(("file", "Ollama", name, fmt_gb(finfo[2]), finfo[0], "", "http://127.0.0.1:11434/v1", name))
+            else:
+                text_rows.append(("server", "Ollama", name, fmt_gb(item.get("size")), "http://127.0.0.1:11434/v1", "", "", name))
 
 for name, (mpath, mmpath, size) in sorted(ollama_files.items()):
     if name in seen_ollama:
         continue
     if mmpath:
-        vision_rows.append(("file", "Ollama", name, f"{size / 1e9:.1f}", mpath, mmpath, ""))
+        vision_rows.append(("file", "Ollama", name, fmt_gb(size), mpath, mmpath, "", name))
+    else:
+        text_rows.append(("file", "Ollama", name, fmt_gb(size), mpath, "", "", name))
 
 lms_vision_files, lms_text_files = scan_lms_files()
-lms_matched_files = set()
-lms_api = http_json("http://127.0.0.1:1234/api/v0/models")
+lms_matched_vision = set()
+lms_matched_text = set()
+lms_api = http_json("http://127.0.0.1:1234/api/v0/models", LMS_TIMEOUT)
 if isinstance(lms_api, dict) and isinstance(lms_api.get("data"), list):
     for item in lms_api["data"]:
         if not isinstance(item, dict):
             continue
-        mid = item.get("id", "")
-        mtype = item.get("type", "")
-        if not is_chat(mid) or mtype == "embeddings":
+        mid = item.get("id")
+        mtype = item.get("type")
+        if not is_chat(mid) or not isinstance(mtype, str) or mtype == "embeddings":
             continue
         if mtype == "vlm":
-            low = mid.lower()
-            matched = None
-            for idx, finfo in enumerate(lms_vision_files):
-                if low in finfo["name"].lower() or low in finfo["hint"] or finfo["name"].lower().startswith(low):
-                    matched = idx
-                    break
+            matched = match_lms_entry(mid, lms_vision_files)
             if matched is not None:
-                finfo = lms_vision_files[matched]
-                if matched not in lms_matched_files:
-                    lms_matched_files.add(matched)
-                    vision_rows.append(("file", "LM Studio", finfo["name"], f"{finfo['size'] / 1e9:.1f}", finfo["model"], finfo["mmproj"], "http://127.0.0.1:1234/v1"))
+                if matched not in lms_matched_vision:
+                    lms_matched_vision.add(matched)
+                    finfo = lms_vision_files[matched]
+                    vision_rows.append(("file", "LM Studio", finfo["name"], fmt_gb(finfo["size"]), finfo["model"], finfo["mmproj"], "http://127.0.0.1:1234/v1", mid))
             else:
-                vision_rows.append(("server", "LM Studio", mid, "", "http://127.0.0.1:1234/v1", "", ""))
+                vision_rows.append(("server", "LM Studio", mid, "", "http://127.0.0.1:1234/v1", "", "", mid))
         elif mtype == "llm":
-            text_rows.append(("LM Studio", mid))
+            # Explicit llm metadata overrides folder-level mmproj heuristics.
+            mv = match_lms_entry(mid, lms_vision_files)
+            if mv is not None:
+                lms_matched_vision.add(mv)
+                finfo = lms_vision_files[mv]
+                text_rows.append(("file", "LM Studio", finfo["name"], fmt_gb(finfo["size"]), finfo["model"], "", "http://127.0.0.1:1234/v1", mid))
+            else:
+                mt = match_lms_entry(mid, lms_text_files)
+                if mt is not None and mt not in lms_matched_text:
+                    lms_matched_text.add(mt)
+                    finfo = lms_text_files[mt]
+                    text_rows.append(("file", "LM Studio", finfo["name"], fmt_gb(finfo["size"]), finfo["model"], "", "http://127.0.0.1:1234/v1", mid))
+                else:
+                    text_rows.append(("server", "LM Studio", mid, "", "http://127.0.0.1:1234/v1", "", "", mid))
 
 for idx, finfo in enumerate(lms_vision_files):
-    if idx not in lms_matched_files:
-        vision_rows.append(("file", "LM Studio", finfo["name"], f"{finfo['size'] / 1e9:.1f}", finfo["model"], finfo["mmproj"], ""))
+    if idx not in lms_matched_vision:
+        vision_rows.append(("file", "LM Studio", finfo["name"], fmt_gb(finfo["size"]), finfo["model"], finfo["mmproj"], "", finfo["name"]))
+for idx, finfo in enumerate(lms_text_files):
+    if idx not in lms_matched_text:
+        text_rows.append(("file", "LM Studio", finfo["name"], fmt_gb(finfo["size"]), finfo["model"], "", "", finfo["name"]))
 
-# Prefer file-backed vision models over server-only ones.
 vision_rows.sort(key=lambda r: (0 if r[0] == "file" else 1, r[1], r[2]))
+text_rows.sort(key=lambda r: (0 if r[0] == "file" else 1, r[1], r[2]))
 
 SEP = "\x1f"
 for r in vision_rows:
     print(SEP.join(("VISION", *r)))
-for app, name in text_rows:
-    print(SEP.join(("TEXT", app, name)))
+for r in text_rows:
+    print(SEP.join(("TEXT", *r)))
 PY
 )
+fi
 
-v_kind=()
-v_app=()
-v_name=()
-v_size=()
-v_target=()
-v_mmproj=()
-v_fallback=()
-t_app=()
-t_name=()
+v_kind=(); v_app=(); v_name=(); v_size=(); v_target=(); v_mmproj=(); v_fallback=(); v_fallback_id=()
+t_kind=(); t_app=(); t_name=(); t_size=(); t_target=(); t_mmproj=(); t_fallback=(); t_fallback_id=()
 
-while IFS=$'\x1f' read -r tag c1 c2 c3 c4 c5 c6 c7; do
+while IFS=$'\x1f' read -r tag c1 c2 c3 c4 c5 c6 c7 c8; do
   case "$tag" in
     VISION)
-      v_kind+=("$c1")
-      v_app+=("$c2")
-      v_name+=("$c3")
-      v_size+=("$c4")
-      v_target+=("$c5")
-      v_mmproj+=("$c6")
-      v_fallback+=("$c7")
+      v_kind+=("$c1"); v_app+=("$c2"); v_name+=("$c3"); v_size+=("$c4")
+      v_target+=("$c5"); v_mmproj+=("$c6"); v_fallback+=("$c7"); v_fallback_id+=("$c8")
       ;;
     TEXT)
-      t_app+=("$c1")
-      t_name+=("$c2")
+      t_kind+=("$c1"); t_app+=("$c2"); t_name+=("$c3"); t_size+=("$c4")
+      t_target+=("$c5"); t_mmproj+=("$c6"); t_fallback+=("$c7"); t_fallback_id+=("$c8")
       ;;
   esac
 done <<< "$detected"
@@ -356,41 +511,220 @@ free_model_id() {
 
 shortcut="Super+D"
 
+# Drives ./install over a PTY so shortcut and picker prompts receive each answer
+# only when ready (preventing Python input() pipe over-buffering) and hides the
+# already-answered 0.1.1 model picker while streaming progress and errors live.
 run_install() {
-  local payload=$1 log rc=0
-  log=$(mktemp "$home/.install-log-XXXXXX")
-  set +e
-  printf '%b' "$payload" | WATAMEEN_DISCOVER=0 ./install 2>&1 | tee "$log"
-  rc=${PIPESTATUS[1]}
-  set -e
-  if (( rc != 0 )) && grep -q 'Super+D is taken\.' "$log" && grep -q 'Cancelled\.' "$log"; then
-    rm -f "$log"
-    if (( yes )); then
-      echo "Super+D is already taken. Run $folder/install in a terminal to choose Super+Alt+D." >&2
-      return "$rc"
+  local choice_kind=$1 model_id=${2:-}
+  local verified_json="$HOME/.local/share/watameen/omarchy-model/verified.json"
+  local backup_verified=""
+  # On reinstall after --remove, 0.1.1's ./install skips model(stage) whenever
+  # verified.json matches; move it aside temporarily only when the retained
+  # bundle lacks the weights or runtime required by the newly chosen mode.
+  if [[ -f $verified_json && ! -L $verified_json ]]; then
+    if python3 - "$verified_json" "$choice_kind" <<'PY'
+import json, sys
+try:
+    m = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+want = sys.argv[2]
+need_stage = (want == "download" and bool(m.get("choice"))) or (want == "file" and bool(m.get("server")))
+sys.exit(0 if need_stage else 1)
+PY
+    then
+      backup_verified="${verified_json}.setup-bak.$$"
+      mv "$verified_json" "$backup_verified"
     fi
-    local ans=""
-    read -rp "Super+D is taken. Use Super+Alt+D instead? [y/N] " ans
-    if [[ ${ans,,} == y ]]; then
-      shortcut="Super+Alt+D"
-      printf 'y\n%b' "$payload" | WATAMEEN_DISCOVER=0 ./install
-      return $?
-    fi
-    return "$rc"
   fi
-  rm -f "$log"
+
+  local key_file
+  key_file=$(mktemp "$home/.install-key-XXXXXX")
+  local rc=0
+  set +e
+  python3 - "$choice_kind" "$model_id" "$yes" "$key_file" 3<&0 <<'PY'
+import os, pty, re, select, subprocess, sys, termios
+
+choice_kind, model_id, yes_flag, key_file = sys.argv[1], sys.argv[2], sys.argv[3] == "1", sys.argv[4]
+user_in = os.fdopen(3, "r", encoding="utf-8", errors="replace")
+env = dict(os.environ, WATAMEEN_DISCOVER="0")
+master, slave = pty.openpty()
+# Disable echo on the child PTY so scripted answers do not clutter the terminal.
+attrs = termios.tcgetattr(slave)
+attrs[3] &= ~termios.ECHO
+termios.tcsetattr(slave, termios.TCSANOW, attrs)
+
+proc = subprocess.Popen(["./install"], stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True)
+os.close(slave)
+
+suppress_picker = False
+sent_shortcut = False
+sent_choice = False
+sent_id = False
+buf = ""
+out_tail = ""
+shortcut_taken = False
+
+def emit(line: str):
+    global suppress_picker
+    stripped = line.strip()
+    if stripped.startswith("System 1 · Quick answers"):
+        suppress_picker = True
+        return
+    if suppress_picker:
+        if stripped.startswith(("accept:", "custom:", "server:", "reuse")):
+            suppress_picker = False
+        return
+    if stripped.startswith(("Saved ", "Choose:", "Local name (")):
+        return
+    sys.stdout.write(line)
+    sys.stdout.flush()
+
+try:
+    while True:
+        r, _, _ = select.select([master], [], [], 0.2)
+        if master in r:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            text = chunk.decode("utf-8", errors="replace")
+            buf += text
+            out_tail = (out_tail + text)[-4096:]
+
+            if not sent_shortcut and "Super+D is taken. Use free Super+Alt+D instead? [y/N]" in buf:
+                sent_shortcut = True
+                shortcut_taken = True
+                buf = ""
+                if yes_flag:
+                    os.write(master, b"n\n")
+                else:
+                    sys.stdout.write("Super+D is taken. Use Super+Alt+D instead? [y/N] ")
+                    sys.stdout.flush()
+                    ans = user_in.readline()
+                    if not ans:
+                        ans = "n"
+                    os.write(master, (ans.strip() + "\n").encode())
+                continue
+
+            if not sent_choice and "Choose: " in buf:
+                sent_choice = True
+                buf = ""
+                if choice_kind == "download":
+                    os.write(master, b"\n")
+                else:
+                    os.write(master, b"use\n")
+                continue
+
+            if sent_choice and not sent_id and choice_kind != "download" and "Local name (" in buf and ": " in buf:
+                sent_id = True
+                buf = ""
+                os.write(master, (model_id + "\n").encode())
+                continue
+
+            while "\n" in buf:
+                line, buf = buf.split("\n", 1)
+                emit(line + "\n")
+            if "\r" in buf and not suppress_picker:
+                sys.stdout.write(buf)
+                sys.stdout.flush()
+                buf = ""
+        elif proc.poll() is not None:
+            break
+    if buf:
+        emit(buf)
+finally:
+    os.close(master)
+    user_in.close()
+
+rc = proc.wait()
+m = re.search(r"Watameen:\s*(SUPER \+ ALT \+ D|SUPER \+ D)\b", out_tail)
+if m:
+    found_key = "Super+Alt+D" if "ALT" in m.group(1) else "Super+D"
+    with open(key_file, "w") as f:
+        f.write(found_key)
+elif rc != 0 and shortcut_taken and yes_flag:
+    sys.stderr.write("Super+D is already taken. Run setup in a terminal to confirm Super+Alt+D.\n")
+sys.exit(rc)
+PY
+  rc=$?
+  set -e
+
+  if [[ -n $backup_verified ]]; then
+    if (( rc == 0 )); then
+      rm -f "$backup_verified"
+    elif [[ ! -e $verified_json && -f $backup_verified ]]; then
+      mv "$backup_verified" "$verified_json"
+    fi
+  fi
+
+  if [[ -s $key_file ]]; then
+    shortcut=$(cat "$key_file")
+  fi
+  rm -f "$key_file"
   return "$rc"
 }
 
+register_and_install_model() {
+  local mkind=$1 mapp=$2 mname=$3 mtarget=$4 mmmproj=$5 mfallback=$6 mfallback_id=$7
+  local model_id err install_kind=$mkind
+  model_id=$(free_model_id "$mname")
+  if [[ $mkind == file ]]; then
+    echo "Registering $mname..."
+    local add_args=(--models add "$model_id" "$mtarget")
+    [[ -n $mmmproj ]] && add_args+=(--mmproj "$mmmproj")
+    if ! err=$(./watameend "${add_args[@]}" 2>&1); then
+      if [[ -n $mfallback ]]; then
+        echo "Could not open the model file directly; connecting to $mapp instead..."
+        model_id=$(free_model_id "$mname")
+        install_kind=server
+        if ! err=$(./watameend --models connect "$model_id" "$mfallback" "${mfallback_id:-$mname}" 2>&1); then
+          echo "$err" >&2
+          return 1
+        fi
+      else
+        echo "$err" >&2
+        return 1
+      fi
+    fi
+  else
+    echo "Connecting to $mname in $mapp..."
+    if ! err=$(./watameend --models connect "$model_id" "$mtarget" "${mfallback_id:-$mname}" 2>&1); then
+      echo "$err" >&2
+      return 1
+    fi
+  fi
+
+  run_install "$install_kind" "$model_id" || return $?
+  # Verify and enforce the chosen active model when reinstall reused a verified bundle.
+  local current
+  current=$(./watameend --models setup --current 2>/dev/null || true)
+  if [[ $current != "$model_id" ]]; then
+    if ! err=$(./watameend --models use "$model_id" 2>&1); then
+      echo "$err" >&2
+      return 1
+    fi
+    current=$(./watameend --models setup --current 2>/dev/null || true)
+    if [[ $current != "$model_id" ]]; then
+      echo "Could not activate $model_id (active model is ${current:-unknown})." >&2
+      return 1
+    fi
+  fi
+}
+
 chosen="download"
+chosen_group=""
 chosen_idx=-1
-count=${#v_kind[@]}
+v_count=${#v_kind[@]}
+t_count=${#t_kind[@]}
 
 echo
-if (( count > 0 )); then
-  download_idx=$((count + 1))
+if (( v_count > 0 )); then
+  download_idx=$((v_count + 1))
   echo "Watameen found local AI on this computer that can see your screen:"
-  for (( i = 0; i < count; i++ )); do
+  for (( i = 0; i < v_count; i++ )); do
     size_note=""
     [[ -n ${v_size[i]} ]] && size_note=", ${v_size[i]} GB"
     if [[ ${v_kind[i]} == file ]]; then
@@ -404,9 +738,26 @@ if (( count > 0 )); then
   echo "Terms: $terms"
   echo
   if (( yes )); then
+    if [[ $mode == existing ]]; then
+      chosen="existing"
+      chosen_group="vision"
+      chosen_idx=0
+      echo "Using ${v_name[0]} (--yes --use-existing)."
+    elif [[ $mode == download ]]; then
+      chosen="download"
+      echo "Downloading $suggested (--yes --download)."
+    else
+      echo "A local vision AI is already available. Pass --yes --use-existing or --yes --download." >&2
+      exit 2
+    fi
+  elif [[ $mode == existing ]]; then
     chosen="existing"
+    chosen_group="vision"
     chosen_idx=0
-    echo "Using ${v_name[0]} (--yes)."
+    echo "Using ${v_name[0]}."
+  elif [[ $mode == download ]]; then
+    chosen="download"
+    echo "Downloading $suggested."
   else
     while true; do
       read -rp "Choose [1-$download_idx] (Enter for 1, or Ctrl+C to stop): " pick
@@ -416,6 +767,7 @@ if (( count > 0 )); then
           chosen="download"
         else
           chosen="existing"
+          chosen_group="vision"
           chosen_idx=$((pick - 1))
         fi
         break
@@ -423,52 +775,68 @@ if (( count > 0 )); then
       echo "Enter a number from 1 to $download_idx."
     done
   fi
-elif (( ${#t_name[@]} > 0 )); then
+elif (( t_count > 0 )); then
+  if [[ $mode == existing ]]; then
+    echo "No vision-capable local AI was found. Pass --download or run setup interactively to choose." >&2
+    exit 1
+  fi
   echo "${t_name[0]} in ${t_app[0]} cannot see your screen, so it would explain words without their sentence."
   echo "Watameen can download $suggested once instead. What you read stays here."
   echo "Terms: $terms"
   echo
-  if (( ! yes )); then
-    read -rp "Press Enter to agree and download, or Ctrl+C to stop. "
+  if (( yes )) || [[ $mode == download ]]; then
+    chosen="download"
+  else
+    read -rp "Press Enter to agree and download $suggested, or 1 to use ${t_name[0]} anyway (Ctrl+C to stop): " pick
+    if [[ $pick == 1 ]]; then
+      chosen="existing"
+      chosen_group="text"
+      chosen_idx=0
+    elif [[ -z $pick ]]; then
+      chosen="download"
+    else
+      echo "Cancelled." >&2
+      exit 1
+    fi
   fi
 else
-  echo "Watameen reads with an AI that runs on this computer. You have none yet."
+  if [[ $mode == existing ]]; then
+    echo "No local AI was found on this computer. Pass --download or run setup interactively." >&2
+    exit 1
+  fi
+  if [[ $caller_discover == 0 ]]; then
+    echo "Watameen reads with an AI that runs on this computer. Local AI search was skipped."
+  else
+    echo "Watameen reads with an AI that runs on this computer. No local AI was found."
+  fi
   echo "It will download $suggested once. What you read stays here."
   echo "Terms: $terms"
   echo
-  if (( ! yes )); then
+  if (( ! yes )) && [[ $mode != download ]]; then
     read -rp "Press Enter to agree and download, or Ctrl+C to stop. "
   fi
 fi
 
 if [[ $chosen == download ]]; then
-  run_install '\n'
-else
-  idx=$chosen_idx
-  model_id=$(free_model_id "${v_name[idx]}")
-  if [[ ${v_kind[idx]} == file ]]; then
-    echo "Registering ${v_name[idx]}..."
-    if ! err=$(./watameend --models add "$model_id" "${v_target[idx]}" --mmproj "${v_mmproj[idx]}" 2>&1); then
-      if [[ -n ${v_fallback[idx]} ]]; then
-        echo "Could not open the model file directly; connecting to ${v_app[idx]} instead..."
-        model_id=$(free_model_id "${v_name[idx]}")
-        if ! err=$(./watameend --models connect "$model_id" "${v_fallback[idx]}" "${v_name[idx]}" 2>&1); then
-          echo "$err" >&2
-          exit 1
-        fi
-      else
-        echo "$err" >&2
-        exit 1
-      fi
-    fi
-  else
-    echo "Connecting to ${v_name[idx]} in ${v_app[idx]}..."
-    if ! err=$(./watameend --models connect "$model_id" "${v_target[idx]}" "${v_name[idx]}" 2>&1); then
+  run_install download ""
+  current=$(./watameend --models setup --current 2>/dev/null || true)
+  if [[ $current != auto && $current != "$preset" ]]; then
+    if ! err=$(./watameend --models use auto 2>&1); then
       echo "$err" >&2
       exit 1
     fi
+    current=$(./watameend --models setup --current 2>/dev/null || true)
+    if [[ $current != auto && $current != "$preset" ]]; then
+      echo "Could not activate the downloaded model (active model is ${current:-unknown})." >&2
+      exit 1
+    fi
   fi
-  run_install "use\n${model_id}\n"
+elif [[ $chosen_group == vision ]]; then
+  i=$chosen_idx
+  register_and_install_model "${v_kind[i]}" "${v_app[i]}" "${v_name[i]}" "${v_target[i]}" "${v_mmproj[i]}" "${v_fallback[i]}" "${v_fallback_id[i]}"
+else
+  i=$chosen_idx
+  register_and_install_model "${t_kind[i]}" "${t_app[i]}" "${t_name[i]}" "${t_target[i]}" "${t_mmproj[i]}" "${t_fallback[i]}" "${t_fallback_id[i]}"
 fi
 
 echo

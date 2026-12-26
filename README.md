@@ -17,10 +17,11 @@ Run this command in a terminal inside your Hyprland session on x86-64 Omarchy:
 omarchy plugin add https://github.com/elemri/watameen-omarchy.git --enable
 ```
 
-Then press **Set up Watameen** in the bar. It opens Omarchy's terminal, gets the pinned 0.1.1 release (3.5 MB), checks
-its SHA-256, shows the [terms](https://github.com/elemri/watameen-omarchy/blob/main/review/v0.1.1/TERMS.txt), and asks
-one plain question: use a vision-capable local AI you already have (Ollama or LM Studio) or download one (about 4.3 GB).
-Nothing downloads or runs until you press the button and agree. Once set up, the usual Watameen icon takes its place.
+Then press **Set up Watameen** in the bar. Adding the plugin installs nothing and starts no daemon (it only checks
+GitHub once a day for the new-version dot). Pressing the button opens Omarchy's terminal, downloads the pinned 0.1.1
+release (3.5 MB), checks its SHA-256, checks for a local vision AI on your computer, shows the
+[terms](https://github.com/elemri/watameen-omarchy/blob/main/review/v0.1.1/TERMS.txt), and asks before downloading a
+model (about 4.3 GB) or installing Watameen. Once set up, the usual Watameen icon takes its place.
 
 - **Computer:** x86-64 Omarchy in Hyprland and a GPU that runs CUDA 12.8 (NVIDIA) or Vulkan. [Dependencies](#dependencies)
   lists the rest.
@@ -44,7 +45,8 @@ cd watameen-0.1.1-omarchy-x86_64 &&
 
 `./install` needs no administrator privileges. It first looks for a model already on your computer; if it finds none, it
 downloads one (about 4.2 to 4.4 GB) and checks it by SHA-256. It adds the Super+D binding (Super+Alt+D when Super+D is
-taken) and starts Watameen. Keep the extracted folder: it is how you remove Watameen later.
+taken) and starts Watameen. Keep the extracted folder: to remove a manual install later, run `./install --remove` inside
+it.
 
 </details>
 
@@ -70,17 +72,18 @@ The full list is section 5 of `TERMS.txt` in the archive, repeated under [Privac
 
 Run these in a terminal inside the user's Hyprland session. No administrator privileges are needed; do not add them.
 
-1. Before you start, ask the user one question that covers everything: may you add Watameen (which Omarchy runs without a sandbox), download Watameen and a local model (about 4.3 GB, or use a vision-capable local AI already on the computer), and do they accept the [terms](https://github.com/elemri/watameen-omarchy/blob/main/review/v0.1.1/TERMS.txt)? If they want to pick a different model themselves, have them press **Set up Watameen** in the bar instead.
+1. Before you start, ask the user one question that covers everything: may you add Watameen (which Omarchy runs without a sandbox), do they accept the [terms](https://github.com/elemri/watameen-omarchy/blob/main/review/v0.1.1/TERMS.txt), and if they already have a vision-capable local AI (Ollama or LM Studio), should Watameen use it or download Watameen's suggested model (about 4.3 GB)? If they want to pick a specific model themselves, have them press **Set up Watameen** in the bar instead.
 2. After a yes, add and enable the plugin:
    ```bash
    omarchy plugin add https://github.com/elemri/watameen-omarchy.git --enable --yes
    ```
-3. Run setup without keyboard input (the download can take several minutes, so run it in the background and write its output to a file):
+3. Run setup without keyboard input, passing the user's choice (`--use-existing` to use their local vision AI, or `--download` to download Watameen's suggested model; omit both only when no vision-capable local AI is present). The download can take several minutes, so run it in the background and write its output to a file:
    ```bash
-   ~/.config/omarchy/plugins/io.github.elemri.watameen/setup --yes
+   ~/.config/omarchy/plugins/io.github.elemri.watameen/setup --yes --download
    ```
-4. It worked when the output ends with `Ready.` and the exit code is 0. If it says Super+D is already taken, have the user run `~/.local/share/watameen-app/watameen-0.1.1-omarchy-x86_64/install` in a terminal to choose `Super+Alt+D`.
-5. Ask the user to test it: highlight a word with the mouse, leave the pointer on it and press Super+D.
+   Use `--yes --use-existing` instead if the user chose their existing local AI.
+4. It worked when the output ends with `Ready. Highlight a word, leave the pointer on it and press Super+D.` (or `Super+Alt+D`) and the exit code is 0. If it says Super+D is already taken, have the user run `~/.config/omarchy/plugins/io.github.elemri.watameen/setup` in a terminal to confirm `Super+Alt+D` while keeping their model choice.
+5. Ask the user to test it with the shortcut setup confirmed: highlight a word with the mouse, leave the pointer on it and press that shortcut.
 6. Leave the menus to the user: `watameen settings`, `watameen models` and `watameen setup`. Never type or store a key for them. Do not run `watameen --help`; it starts Watameen instead of printing help.
 7. To remove Watameen, run `~/.config/omarchy/plugins/io.github.elemri.watameen/setup --remove && omarchy plugin remove io.github.elemri.watameen`.
 
