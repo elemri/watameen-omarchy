@@ -1,0 +1,475 @@
+#!/bin/bash
+# Finishes setting up Watameen: gets the pinned release archive, verifies its
+# SHA-256 before extracting, checks for a vision-capable local AI without
+# loading models, asks one plain question, and runs the release's own ./install.
+set -euo pipefail
+
+version=0.1.1
+sha256=dc781adb63154f58c5c3de0c228e22462808221113df6c918f0fac7962c1d529
+name="watameen-$version-omarchy-x86_64"
+url="https://github.com/elemri/watameen-omarchy/releases/download/v$version/$name.tar.gz"
+terms="https://github.com/elemri/watameen-omarchy/blob/main/review/v$version/TERMS.txt"
+home="${XDG_DATA_HOME:-$HOME/.local/share}/watameen-app"
+folder="$home/$name"
+
+yes=0
+remove=0
+for arg in "$@"; do
+  case "$arg" in
+    --yes) yes=1 ;;
+    --remove) remove=1 ;;
+    -h|--help)
+      echo "Usage: setup [--yes | --remove]"
+      echo "  --yes     Accept the default choice without keyboard input."
+      echo "  --remove  Remove Watameen and restore its shortcuts."
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      echo "Usage: setup [--yes | --remove]" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if (( remove )); then
+  if [[ ! -x $folder/install ]]; then
+    echo "Watameen is not set up here." >&2
+    exit 1
+  fi
+  cd "$folder"
+  exec ./install --remove
+fi
+
+mkdir -p "$home"
+if [[ ! -x $folder/install ]]; then
+  echo "Getting Watameen $version (3.5 MB)..."
+  work=$(mktemp -d "$home/.new-XXXXXX")
+  trap 'rm -rf "${work:-}"' EXIT
+  /usr/bin/curl -q -fL --progress-bar --proto =https --proto-redir =https --max-filesize 20000000 \
+    -o "$work/$name.tar.gz" "$url"
+  if ! printf '%s  %s\n' "$sha256" "$work/$name.tar.gz" | sha256sum --check --quiet -; then
+    echo "The download does not match the reviewed release. Nothing was installed." >&2
+    exit 1
+  fi
+  tar -xzf "$work/$name.tar.gz" -C "$work"
+  if [[ ! -x $work/$name/install ]]; then
+    echo "The downloaded archive is incomplete. Nothing was installed." >&2
+    exit 1
+  fi
+  mv "$work/$name" "$folder"
+  rm -rf "$work"
+  trap - EXIT
+fi
+
+cd "$folder"
+
+kind=light
+if free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | sort -n | tail -1) \
+  && [[ $free =~ ^[0-9]+$ ]] && (( free >= 6144 )); then
+  kind=cuda
+fi
+if [[ $kind == cuda ]]; then
+  suggested="Qwen3.5 4B (4.2 GB)"
+else
+  suggested="Gemma 4 E2B (4.3 GB)"
+fi
+
+# Inspect local Ollama and LM Studio endpoints (read-only, 0.5 s timeout, loads
+# nothing) and local model folders so we can register a vision model's files
+# directly and keep Watameen working when those apps are closed.
+detected=$(python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+import urllib.request
+
+NOT_CHAT = ("embed", "mmproj", "rerank", "bert", "whisper")
+TIMEOUT = 0.5
+
+def is_chat(name: str) -> bool:
+    low = name.lower()
+    return bool(name) and len(name) <= 200 and all(ord(c) >= 32 for c in name) and not any(w in low for w in NOT_CHAT)
+
+def http_json(url: str, body: dict | None = None):
+    data = json.dumps(body).encode() if body is not None else None
+    headers = {"Content-Type": "application/json"} if data is not None else {}
+    req = urllib.request.Request(url, data=data, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            if resp.status == 200:
+                return json.loads(resp.read(1 << 20))
+    except Exception:
+        return None
+    return None
+
+def safe_blob(root: Path, digest: str) -> Path | None:
+    if not digest.startswith("sha256:"):
+        return None
+    hexpart = digest[7:]
+    if len(hexpart) != 64 or not all(c in "0123456789abcdefABCDEF" for c in hexpart):
+        return None
+    path = root / "blobs" / f"sha256-{hexpart}"
+    try:
+        real = path.resolve(strict=True)
+        if real.is_file() and os.access(real, os.R_OK):
+            return real
+    except OSError:
+        return None
+    return None
+
+def scan_ollama_files():
+    roots = []
+    env_root = os.environ.get("OLLAMA_MODELS")
+    if env_root:
+        roots.append(Path(env_root))
+    roots.append(Path("/var/lib/ollama"))
+    roots.append(Path.home() / ".ollama" / "models")
+    seen_roots = set()
+    models = {}
+    for root in roots:
+        try:
+            key = str(root.resolve())
+        except OSError:
+            continue
+        if key in seen_roots or not (root / "manifests").is_dir():
+            continue
+        seen_roots.add(key)
+        stack = [(root / "manifests", 4)]
+        while stack:
+            cur, depth = stack.pop()
+            try:
+                entries = sorted(cur.iterdir())[:500]
+            except OSError:
+                continue
+            for entry in entries:
+                try:
+                    if entry.is_dir() and not entry.is_symlink():
+                        if depth > 0:
+                            stack.append((entry, depth - 1))
+                        continue
+                    if not entry.is_file() or entry.stat().st_size >= (1 << 20):
+                        continue
+                    data = json.loads(entry.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                layers = data.get("layers")
+                if not isinstance(layers, list):
+                    continue
+                model_blob = None
+                mmproj_blob = None
+                for layer in layers:
+                    if not isinstance(layer, dict):
+                        continue
+                    mtype = layer.get("mediaType")
+                    digest = layer.get("digest", "")
+                    if mtype == "application/vnd.ollama.image.model" and model_blob is None:
+                        model_blob = safe_blob(root, digest)
+                    elif mtype == "application/vnd.ollama.image.projector" and mmproj_blob is None:
+                        mmproj_blob = safe_blob(root, digest)
+                if model_blob is None:
+                    continue
+                rel = entry.relative_to(root / "manifests").parts
+                if len(rel) == 4 and rel[0] == "registry.ollama.ai" and rel[1] == "library":
+                    base, tag = rel[2], rel[3]
+                    full = f"{base}:{tag}"
+                elif len(rel) >= 2:
+                    parts = rel[1:] if rel[0] == "registry.ollama.ai" else rel
+                    base, tag = parts[-2], parts[-1]
+                    full = "/".join(parts[:-1]) + f":{tag}"
+                else:
+                    continue
+                if not is_chat(base) or full in models:
+                    continue
+                size = model_blob.stat().st_size + (mmproj_blob.stat().st_size if mmproj_blob else 0)
+                models[full] = (str(model_blob), str(mmproj_blob) if mmproj_blob else "", size)
+    return models
+
+def scan_lms_files():
+    base = Path.home() / ".lmstudio" / "models"
+    if not base.is_dir():
+        return [], []
+    ggufs = []
+    stack = [(base, 4)]
+    while stack and len(ggufs) < 400:
+        cur, depth = stack.pop()
+        try:
+            entries = sorted(cur.iterdir())[:500]
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if entry.is_dir() and not entry.is_symlink():
+                    if depth > 0:
+                        stack.append((entry, depth - 1))
+                elif entry.is_file() and entry.suffix.lower() == ".gguf":
+                    ggufs.append(entry)
+            except OSError:
+                continue
+    by_dir = {}
+    for path in sorted(ggufs):
+        by_dir.setdefault(path.parent, []).append(path)
+    vision = []
+    text_only = []
+    for folder, files in by_dir.items():
+        mmproj = next((p for p in files if "mmproj" in p.name.lower()), None)
+        for path in files:
+            if "mmproj" in path.name.lower() or not is_chat(path.name):
+                continue
+            try:
+                real = path.resolve(strict=True)
+                size = real.stat().st_size
+                if size < (1 << 20):
+                    continue
+                real_mm = mmproj.resolve(strict=True) if mmproj else None
+            except OSError:
+                continue
+            if real_mm:
+                vision.append({
+                    "name": path.name,
+                    "hint": str(folder.relative_to(base)).lower(),
+                    "model": str(real),
+                    "mmproj": str(real_mm),
+                    "size": size + real_mm.stat().st_size,
+                })
+            else:
+                text_only.append(path.name)
+    return vision, text_only
+
+vision_rows = []
+text_rows = []
+
+ollama_files = scan_ollama_files()
+seen_ollama = set()
+tags = http_json("http://127.0.0.1:11434/api/tags")
+if isinstance(tags, dict) and isinstance(tags.get("models"), list):
+    for item in tags["models"]:
+        name = item.get("name", "") if isinstance(item, dict) else ""
+        if not is_chat(name):
+            continue
+        seen_ollama.add(name)
+        show = http_json("http://127.0.0.1:11434/api/show", {"model": name})
+        caps = show.get("capabilities", []) if isinstance(show, dict) else []
+        has_vision = isinstance(caps, list) and "vision" in caps
+        if has_vision:
+            finfo = ollama_files.get(name)
+            if finfo and finfo[1]:
+                vision_rows.append(("file", "Ollama", name, f"{finfo[2] / 1e9:.1f}", finfo[0], finfo[1], "http://127.0.0.1:11434/v1"))
+            else:
+                size = item.get("size", 0) or 0
+                vision_rows.append(("server", "Ollama", name, f"{size / 1e9:.1f}" if size else "", "http://127.0.0.1:11434/v1", "", ""))
+        else:
+            text_rows.append(("Ollama", name))
+
+for name, (mpath, mmpath, size) in sorted(ollama_files.items()):
+    if name in seen_ollama:
+        continue
+    if mmpath:
+        vision_rows.append(("file", "Ollama", name, f"{size / 1e9:.1f}", mpath, mmpath, ""))
+
+lms_vision_files, lms_text_files = scan_lms_files()
+lms_matched_files = set()
+lms_api = http_json("http://127.0.0.1:1234/api/v0/models")
+if isinstance(lms_api, dict) and isinstance(lms_api.get("data"), list):
+    for item in lms_api["data"]:
+        if not isinstance(item, dict):
+            continue
+        mid = item.get("id", "")
+        mtype = item.get("type", "")
+        if not is_chat(mid) or mtype == "embeddings":
+            continue
+        if mtype == "vlm":
+            low = mid.lower()
+            matched = None
+            for idx, finfo in enumerate(lms_vision_files):
+                if low in finfo["name"].lower() or low in finfo["hint"] or finfo["name"].lower().startswith(low):
+                    matched = idx
+                    break
+            if matched is not None:
+                finfo = lms_vision_files[matched]
+                if matched not in lms_matched_files:
+                    lms_matched_files.add(matched)
+                    vision_rows.append(("file", "LM Studio", finfo["name"], f"{finfo['size'] / 1e9:.1f}", finfo["model"], finfo["mmproj"], "http://127.0.0.1:1234/v1"))
+            else:
+                vision_rows.append(("server", "LM Studio", mid, "", "http://127.0.0.1:1234/v1", "", ""))
+        elif mtype == "llm":
+            text_rows.append(("LM Studio", mid))
+
+for idx, finfo in enumerate(lms_vision_files):
+    if idx not in lms_matched_files:
+        vision_rows.append(("file", "LM Studio", finfo["name"], f"{finfo['size'] / 1e9:.1f}", finfo["model"], finfo["mmproj"], ""))
+
+# Prefer file-backed vision models over server-only ones.
+vision_rows.sort(key=lambda r: (0 if r[0] == "file" else 1, r[1], r[2]))
+
+SEP = "\x1f"
+for r in vision_rows:
+    print(SEP.join(("VISION", *r)))
+for app, name in text_rows:
+    print(SEP.join(("TEXT", app, name)))
+PY
+)
+
+v_kind=()
+v_app=()
+v_name=()
+v_size=()
+v_target=()
+v_mmproj=()
+v_fallback=()
+t_app=()
+t_name=()
+
+while IFS=$'\x1f' read -r tag c1 c2 c3 c4 c5 c6 c7; do
+  case "$tag" in
+    VISION)
+      v_kind+=("$c1")
+      v_app+=("$c2")
+      v_name+=("$c3")
+      v_size+=("$c4")
+      v_target+=("$c5")
+      v_mmproj+=("$c6")
+      v_fallback+=("$c7")
+      ;;
+    TEXT)
+      t_app+=("$c1")
+      t_name+=("$c2")
+      ;;
+  esac
+done <<< "$detected"
+
+free_model_id() {
+  local raw=$1 base id n
+  base=$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]' | sed -E 's/\.gguf$//; s/[^a-z0-9._-]+/-/g; s/^[^a-z0-9]+//; s/-+$//')
+  base=${base:0:40}
+  if [[ -z $base || $base == auto || $base == none ]]; then
+    base="local-model"
+  fi
+  id=$base
+  n=2
+  while [[ -e "$HOME/.local/share/watameen/models/$id/entry.toml" ]]; do
+    id="${base:0:36}-$n"
+    n=$((n + 1))
+  done
+  printf '%s' "$id"
+}
+
+shortcut="Super+D"
+
+run_install() {
+  local payload=$1 log rc=0
+  log=$(mktemp "$home/.install-log-XXXXXX")
+  set +e
+  printf '%b' "$payload" | WATAMEEN_DISCOVER=0 ./install 2>&1 | tee "$log"
+  rc=${PIPESTATUS[1]}
+  set -e
+  if (( rc != 0 )) && grep -q 'Super+D is taken\.' "$log" && grep -q 'Cancelled\.' "$log"; then
+    rm -f "$log"
+    if (( yes )); then
+      echo "Super+D is already taken. Run $folder/install in a terminal to choose Super+Alt+D." >&2
+      return "$rc"
+    fi
+    local ans=""
+    read -rp "Super+D is taken. Use Super+Alt+D instead? [y/N] " ans
+    if [[ ${ans,,} == y ]]; then
+      shortcut="Super+Alt+D"
+      printf 'y\n%b' "$payload" | WATAMEEN_DISCOVER=0 ./install
+      return $?
+    fi
+    return "$rc"
+  fi
+  rm -f "$log"
+  return "$rc"
+}
+
+chosen="download"
+chosen_idx=-1
+count=${#v_kind[@]}
+
+echo
+if (( count > 0 )); then
+  download_idx=$((count + 1))
+  echo "Watameen found local AI on this computer that can see your screen:"
+  for (( i = 0; i < count; i++ )); do
+    size_note=""
+    [[ -n ${v_size[i]} ]] && size_note=", ${v_size[i]} GB"
+    if [[ ${v_kind[i]} == file ]]; then
+      echo "  $((i + 1)). ${v_name[i]} (${v_app[i]} files${size_note}) — no model download; works with ${v_app[i]} closed"
+    else
+      echo "  $((i + 1)). ${v_name[i]} (${v_app[i]}${size_note}) — no model download; needs ${v_app[i]} running"
+    fi
+  done
+  echo "  $download_idx. Download $suggested instead"
+  echo
+  echo "Terms: $terms"
+  echo
+  if (( yes )); then
+    chosen="existing"
+    chosen_idx=0
+    echo "Using ${v_name[0]} (--yes)."
+  else
+    while true; do
+      read -rp "Choose [1-$download_idx] (Enter for 1, or Ctrl+C to stop): " pick
+      pick=${pick:-1}
+      if [[ $pick =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= download_idx )); then
+        if (( pick == download_idx )); then
+          chosen="download"
+        else
+          chosen="existing"
+          chosen_idx=$((pick - 1))
+        fi
+        break
+      fi
+      echo "Enter a number from 1 to $download_idx."
+    done
+  fi
+elif (( ${#t_name[@]} > 0 )); then
+  echo "${t_name[0]} in ${t_app[0]} cannot see your screen, so it would explain words without their sentence."
+  echo "Watameen can download $suggested once instead. What you read stays here."
+  echo "Terms: $terms"
+  echo
+  if (( ! yes )); then
+    read -rp "Press Enter to agree and download, or Ctrl+C to stop. "
+  fi
+else
+  echo "Watameen reads with an AI that runs on this computer. You have none yet."
+  echo "It will download $suggested once. What you read stays here."
+  echo "Terms: $terms"
+  echo
+  if (( ! yes )); then
+    read -rp "Press Enter to agree and download, or Ctrl+C to stop. "
+  fi
+fi
+
+if [[ $chosen == download ]]; then
+  run_install '\n'
+else
+  idx=$chosen_idx
+  model_id=$(free_model_id "${v_name[idx]}")
+  if [[ ${v_kind[idx]} == file ]]; then
+    echo "Registering ${v_name[idx]}..."
+    if ! err=$(./watameend --models add "$model_id" "${v_target[idx]}" --mmproj "${v_mmproj[idx]}" 2>&1); then
+      if [[ -n ${v_fallback[idx]} ]]; then
+        echo "Could not open the model file directly; connecting to ${v_app[idx]} instead..."
+        model_id=$(free_model_id "${v_name[idx]}")
+        if ! err=$(./watameend --models connect "$model_id" "${v_fallback[idx]}" "${v_name[idx]}" 2>&1); then
+          echo "$err" >&2
+          exit 1
+        fi
+      else
+        echo "$err" >&2
+        exit 1
+      fi
+    fi
+  else
+    echo "Connecting to ${v_name[idx]} in ${v_app[idx]}..."
+    if ! err=$(./watameend --models connect "$model_id" "${v_target[idx]}" "${v_name[idx]}" 2>&1); then
+      echo "$err" >&2
+      exit 1
+    fi
+  fi
+  run_install "use\n${model_id}\n"
+fi
+
+echo
+echo "Ready. Highlight a word, leave the pointer on it and press $shortcut."

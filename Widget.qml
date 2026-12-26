@@ -4,11 +4,12 @@ import Quickshell.Io
 import qs.Commons as Commons
 import qs.Ui
 
-// Shows whether Watameen's daemon runs for this user, and a dot when GitHub's
-// latest release of this repository is newer than the installed version. Loading
-// the widget starts no daemon, writes no file and changes no setting. Once a day
-// it makes one request to GitHub (api.github.com), which sees the network
-// address and nothing about what the user reads.
+// Shows "Set up Watameen" until ~/.local/bin/watameen exists, then whether
+// Watameen's daemon runs for this user, and a dot when GitHub's latest release
+// of this repository is newer than the installed version. Loading the plugin
+// starts no daemon, downloads nothing, writes no file and changes no setting.
+// Once a day it makes one request to GitHub (api.github.com), which sees the
+// network address and nothing about what the user reads.
 BarWidget {
   id: root
   moduleName: "io.github.elemri.watameen"
@@ -20,6 +21,11 @@ BarWidget {
   property var latestVersion: null
   readonly property bool updateAvailable: installedVersion !== null && latestVersion !== null
     && compareVersions(latestVersion, installedVersion) > 0
+  readonly property string homeDir: Quickshell.env("HOME") || ""
+  // False until setup has put the reader in the user's programs folder.
+  property bool installed: true
+  readonly property bool needsSetup: !installed && status === "missing"
+  readonly property string setupScript: decodeURIComponent(Qt.resolvedUrl("setup").toString().replace(/^file:\/\//, ""))
   // "checking", "running", "missing" or "unknown" (the check failed or ran past its deadline).
   property string status: "checking"
   property bool timedOut: false
@@ -48,6 +54,7 @@ BarWidget {
     if (probe.running) return
     timedOut = false
     pending = true
+    if (homeDir !== "" && !installProbe.running) installProbe.running = true
     probe.running = true
     deadline.restart()
   }
@@ -71,12 +78,17 @@ BarWidget {
     releaseProbe.running = true
   }
 
+  // Opens Omarchy's own floating terminal so the user sees and answers everything.
+  function startSetup() {
+    Quickshell.execDetached(["/usr/bin/omarchy-launch-floating-terminal-with-presentation", "'" + setupScript.replace(/'/g, "'\\''") + "'"])
+  }
+
   function openReleasePage() {
     Qt.openUrlExternally(releasePage)
   }
 
-  implicitWidth: button.implicitWidth
-  implicitHeight: button.implicitHeight
+  implicitWidth: needsSetup ? setupButton.implicitWidth : button.implicitWidth
+  implicitHeight: needsSetup ? setupButton.implicitHeight : button.implicitHeight
 
   Process {
     id: probe
@@ -95,6 +107,16 @@ BarWidget {
       else if (exitCode === 0) root.status = "running"
       else if (exitCode === 1) root.status = "missing"
       else root.status = "unknown"
+    }
+  }
+
+  Process {
+    id: installProbe
+    command: ["/usr/bin/test", "-x", root.homeDir + "/.local/bin/watameen"]
+    clearEnvironment: true
+    environment: ({})
+    onExited: function(exitCode, exitStatus) {
+      root.installed = exitStatus !== 0 || exitCode === 0
     }
   }
 
@@ -175,8 +197,24 @@ BarWidget {
     onTriggered: root.check()
   }
 
+  // One plain next step until Watameen is set up; the icon takes its place afterwards.
+  WidgetButton {
+    id: setupButton
+    visible: root.needsSetup
+    anchors.fill: parent
+    bar: root.bar
+    text: root.vertical ? "\udb84\udf4b" : "Set up Watameen"
+    foreground: Commons.Color.accent
+    tooltipText: "One step left: press to finish setting up Watameen."
+    onPressed: function(b) {
+      if (b === Qt.LeftButton) root.startSetup()
+      else if (b === Qt.MiddleButton) root.check()
+    }
+  }
+
   BarIconButton {
     id: button
+    visible: !root.needsSetup
     anchors.fill: parent
     bar: root.bar
     // Head with a question mark (nf-md-head_question_outline, U+F134B): someone
@@ -197,7 +235,7 @@ BarWidget {
 
   // Shown only while the latest release is newer than the installed version.
   Rectangle {
-    visible: root.updateAvailable
+    visible: root.updateAvailable && !root.needsSetup
     width: 6
     height: 6
     radius: 3

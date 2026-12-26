@@ -9,21 +9,27 @@ model and can be wrong. [Same animation as MP4](post.mp4).</sub>
 
 Ask “What does this mean?” anywhere with Super+D. Highlight a word or phrase on a website, in a PDF or in any app, then press the shortcut. Watameen explains it in context so you can quickly grasp difficult ideas without losing your place. For a screenshot, press Super+D with nothing selected and draw a box around the part you want explained.
 
-## Before you install
-
-- **Watameen is a separate download.** This repository is its bar widget, which is optional and only shows Watameen's
-  status. The widget alone cannot answer anything; [Install](#install) below gets Watameen itself.
-- **Computer:** x86-64 Omarchy and a GPU that runs CUDA 12.8 (NVIDIA) or Vulkan. [Dependencies](#dependencies) lists
-  the rest.
-- **Model:** the installer uses a local model you already have (Ollama, LM Studio, llama.cpp or a GGUF file). If it
-  finds none, it downloads one of about 4.2 to 4.4 GB.
-- **Screenshots** need a model that understands pictures.
-
 ## Install
 
-Review the installer before you run it: the [0.1.0 installer](https://github.com/elemri/watameen-omarchy/tree/main/review/v0.1.0)
-and the [0.1.1 installer with its download limits and terms](https://github.com/elemri/watameen-omarchy/tree/main/review/v0.1.1).
-The 0.1.1 limits and terms apply only to an archive named 0.1.1; the install block below names the archive it checks.
+Run this command in a terminal inside your Hyprland session on x86-64 Omarchy:
+
+```bash
+omarchy plugin add https://github.com/elemri/watameen-omarchy.git --enable
+```
+
+Then press **Set up Watameen** in the bar. It opens Omarchy's terminal, gets the pinned 0.1.1 release (3.5 MB), checks
+its SHA-256, shows the [terms](https://github.com/elemri/watameen-omarchy/blob/main/review/v0.1.1/TERMS.txt), and asks
+one plain question: use a vision-capable local AI you already have (Ollama or LM Studio) or download one (about 4.3 GB).
+Nothing downloads or runs until you press the button and agree. Once set up, the usual Watameen icon takes its place.
+
+- **Computer:** x86-64 Omarchy in Hyprland and a GPU that runs CUDA 12.8 (NVIDIA) or Vulkan. [Dependencies](#dependencies)
+  lists the rest.
+- **Screenshots** need a model that understands pictures.
+- **Review first:** the [0.1.0 installer](https://github.com/elemri/watameen-omarchy/tree/main/review/v0.1.0) and the
+  [0.1.1 installer with its download limits and terms](https://github.com/elemri/watameen-omarchy/tree/main/review/v0.1.1).
+
+<details>
+<summary>Manual install (five lines, without the bar button)</summary>
 
 Run these lines in a terminal inside your Hyprland session on x86-64 Omarchy. The second line checks the download
 against the SHA-256 printed here and stops everything after it if they differ:
@@ -36,63 +42,65 @@ cd watameen-0.1.1-omarchy-x86_64 &&
 ./install
 ```
 
-`./install` needs no sudo. It first looks for a model already on your computer; if it finds none, it downloads one
-(about 4.2 to 4.4 GB) and checks it by SHA-256. It adds the Super+D binding (Super+Alt+D when Super+D is taken) and
-starts Watameen. Keep the extracted folder: it is how you remove Watameen later.
+`./install` needs no administrator privileges. It first looks for a model already on your computer; if it finds none, it
+downloads one (about 4.2 to 4.4 GB) and checks it by SHA-256. It adds the Super+D binding (Super+Alt+D when Super+D is
+taken) and starts Watameen. Keep the extracted folder: it is how you remove Watameen later.
+
+</details>
+
+## Remove
+
+```bash
+~/.config/omarchy/plugins/io.github.elemri.watameen/setup --remove && omarchy plugin remove io.github.elemri.watameen
+```
+
+This stops Watameen, restores the shortcuts it changed, and removes the bar item. Your backups, settings and downloaded
+model stay; delete `~/.local/share/watameen/omarchy-model` to remove the model too.
 
 ## Privacy
 
 - Highlights, screenshots and answers stay on your computer by default. There is no account, analytics or tracking.
 - Checks and web lookups are off until you add your own key for the AI you choose (Claude, Codex or Gemini), or agree in `watameen setup` to its `claude` or `codex` sign-in (checks and questions; lookup only with Codex), and say yes. A key is billed by its provider's API; a sign-in uses your plan's allowance. They never send the screenshot, page, window title or history.
 - Feedback with the F key is off until you turn it on, and sends only the comment you write, the highlight and the answer on the card.
-- The only other requests are downloads (GitHub and Hugging Face) and, from the widget, one GitHub request a day for the new-version dot.
+- The only other requests are downloads (GitHub and Hugging Face) and, from the bar item, one GitHub request a day for the new-version dot.
 
 The full list is section 5 of `TERMS.txt` in the archive, repeated under [Privacy in full](#privacy-in-full).
 
 ## For coding agents
 
-Run these in a terminal inside the user's Hyprland session. No sudo is needed; do not add it.
+Run these in a terminal inside the user's Hyprland session. No administrator privileges are needed; do not add them.
 
-1. Before you start, ask the user one question that covers everything: may you download Watameen and its suggested local model (about 4.4 GB, or a model already on the computer), do they accept the [terms](https://github.com/elemri/watameen-omarchy/blob/main/review/v0.1.1/TERMS.txt), and may you add the bar widget, which Omarchy runs without a sandbox? If they want a different model, have them run `./install` themselves.
-2. After a yes, run the install block above with its last line changed to `printf '\n' | ./install`. This accepts the suggested model; without any input `./install` stops. Stop if `sha256sum -c` fails. The download can take several minutes, so run it in the background and write its output to a file.
-3. It worked when the output ends with `Watameen: SUPER + D` and the exit code is 0. If it ends with `Cancelled.`, Super+D is already taken: have the user run `./install` in a terminal and answer its questions.
-4. Add the bar widget: `omarchy plugin add https://github.com/elemri/watameen-omarchy.git --enable --yes`.
+1. Before you start, ask the user one question that covers everything: may you add Watameen (which Omarchy runs without a sandbox), download Watameen and a local model (about 4.3 GB, or use a vision-capable local AI already on the computer), and do they accept the [terms](https://github.com/elemri/watameen-omarchy/blob/main/review/v0.1.1/TERMS.txt)? If they want to pick a different model themselves, have them press **Set up Watameen** in the bar instead.
+2. After a yes, add and enable the plugin:
+   ```bash
+   omarchy plugin add https://github.com/elemri/watameen-omarchy.git --enable --yes
+   ```
+3. Run setup without keyboard input (the download can take several minutes, so run it in the background and write its output to a file):
+   ```bash
+   ~/.config/omarchy/plugins/io.github.elemri.watameen/setup --yes
+   ```
+4. It worked when the output ends with `Ready.` and the exit code is 0. If it says Super+D is already taken, have the user run `~/.local/share/watameen-app/watameen-0.1.1-omarchy-x86_64/install` in a terminal to choose `Super+Alt+D`.
 5. Ask the user to test it: highlight a word with the mouse, leave the pointer on it and press Super+D.
 6. Leave the menus to the user: `watameen settings`, `watameen models` and `watameen setup`. Never type or store a key for them. Do not run `watameen --help`; it starts Watameen instead of printing help.
-7. Keep the extracted folder. To remove Watameen, run `./install --remove` in it, then `omarchy plugin remove io.github.elemri.watameen`.
-
-## Install the widget
-
-```bash
-omarchy plugin add https://github.com/elemri/watameen-omarchy.git --enable
-```
-
-The widget does nothing on install or enable beyond reading whether a `watameend` process runs for your user and, once a
-day, asking GitHub whether a newer release exists (see Privacy).
-
-## Remove
-
-- Widget: `omarchy plugin remove io.github.elemri.watameen`
-- Watameen: from the extracted folder, run `./install --remove`. It stops Watameen and restores the bindings it
-  changed. Your backups, settings and the downloaded model stay; delete `~/.local/share/watameen/omarchy-model` to
-  remove the model too.
+7. To remove Watameen, run `~/.config/omarchy/plugins/io.github.elemri.watameen/setup --remove && omarchy plugin remove io.github.elemri.watameen`.
 
 ## Dependencies
 
-- Widget: Omarchy's shell (Quickshell) and `pgrep` from procps-ng, both part of Omarchy.
+- Bar item: Omarchy's shell (Quickshell) and `pgrep` from procps-ng, both part of Omarchy.
 - Watameen: Python 3.12 or later, GTK 4.14 or later, gtk4-layer-shell, wl-clipboard, grim, slurp, curl and a GPU
   that runs CUDA 12.8 (NVIDIA) or Vulkan. The model and its runtime are separate downloads under their publishers'
   licenses; `THIRD-PARTY.txt` in the archive lists the licenses of the components inside it.
 
 ## Privacy in full
 
-- The widget sends no reading, highlight or setting anywhere. Every 15 seconds it runs `/usr/bin/pgrep` locally to see
-  whether Watameen runs.
+- The bar item sends no reading, highlight or setting anywhere. Every 15 seconds it checks locally whether
+  `~/.local/bin/watameen` exists (`/usr/bin/test -x`) and whether `watameend` runs (`/usr/bin/pgrep`). It opens
+  Omarchy's terminal with `setup` only when you press **Set up Watameen**.
 - Once a day (and once when the bar starts) it asks GitHub's latest-release endpoint for this repository
   (`api.github.com/repos/elemri/watameen-omarchy/releases/latest`) with `/usr/bin/curl`, to show the new-version dot.
   GitHub sees one request a day with your network address and no reading. The request carries no cookie, account or
   identifier beyond a fixed `User-Agent`; only the release's tag is read from the answer. It opens the release page
-  only when you press the widget.
+  only when you press the bar icon.
 - By default Watameen answers on your computer: highlights, screenshots and its local history stay there.
 - Checks and questions are off until you add your own key for the AI you choose (Anthropic, OpenAI or Google) with `watameen setup`, or choose a Claude or Codex sign-in there (Gemini has keys only, and only a Codex sign-in looks words up), and say yes to them. A key is billed through the provider's API; a sign-in uses your plan's allowance. Google's free API tier and consumer plans may use what is sent to improve models under your settings with them.
   A check sends the word, the draft answer and at most one known sentence around it, never the screenshot, page,
@@ -106,8 +114,9 @@ day, asking GitHub whether a newer release exists (see Privacy).
 
 ## License
 
-The widget in this repository is under the MIT license in [LICENSE](LICENSE). Watameen itself, the archive on the
-release page, is proprietary and comes under the `TERMS.txt` inside that archive; the MIT license does not cover it.
+The bar plugin and setup script in this repository are under the MIT license in [LICENSE](LICENSE). Watameen itself, the
+archive on the release page, is proprietary and comes under the `TERMS.txt` inside that archive; the MIT license does
+not cover it.
 
 The wallpaper in [preview.gif](preview.gif), [post.mp4](post.mp4) and [stills/moon.png](stills/moon.png) is from the
 Jade Horse theme for Omarchy, used under its [MIT notice](THIRD-PARTY-NOTICES.md). The windows, documents and answers

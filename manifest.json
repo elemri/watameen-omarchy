@@ -5,7 +5,7 @@
   "version": "0.1.1",
   "author": "elemri",
   "license": "MIT",
-  "description": "Ask “What does this mean?” anywhere with Super+D. Highlight a word or phrase on a website, in a PDF or in any app, then press the shortcut. Watameen explains it in context so you can quickly grasp difficult ideas without losing your place. For a screenshot, press Super+D with nothing selected and draw a box around the part you want explained.",
+  "description": "Ask “What does this mean?” anywhere with Super+D. Highlight a word or phrase on a website, in a PDF or in any app, then press the shortcut. Watameen explains it in context so you can quickly grasp difficult ideas without losing your place. For a screenshot, press Super+D with nothing selected and draw a box around the part you want explained. After you add it, press “Set up Watameen” in the bar once: it uses the local AI you already have, or downloads one (about 4.3 GB).",
   "category": "Productivity",
   "tags": [
     "ai",
@@ -22,7 +22,7 @@
   },
   "barWidget": {
     "displayName": "Watameen",
-    "description": "Whether Watameen is running, and a dot when a newer release is out; a press opens the release page.",
+    "description": "Shows Set up Watameen until installed, then whether Watameen is running and a dot when a newer release is out.",
     "category": "Productivity",
     "allowMultiple": false,
     "defaultSection": "right",
