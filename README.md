@@ -51,16 +51,15 @@ The full list is section 5 of `TERMS.txt` in the archive, repeated under [Privac
 
 ## For coding agents
 
-Steps checked against this release. Do them in a terminal inside the user's Hyprland session, and leave keys to the user.
+Run these in a terminal inside the user's Hyprland session. No sudo is needed; do not add it.
 
-1. Run the install block above. Stop if `sha256sum -c` fails. No sudo is needed; do not add it.
-2. `./install` may ask `Super+D is taken. Use free Super+Alt+D instead? [y/N]` and may show a model picker. Those
-   are the user's choices: pass them on, do not answer for them.
-3. Check it runs: `pgrep -x watameend` prints a number.
-4. Settings and models are terminal menus the user runs: `watameen settings`, `watameen models`. `watameen setup`
-   holds the optional key for the AI the user chooses (Anthropic, OpenAI or Google); never type or store a key for the user.
-5. Add the bar widget with `omarchy plugin add https://github.com/elemri/watameen-omarchy.git --enable`.
-6. Remove with `./install --remove` from the extracted folder, and `omarchy plugin remove io.github.elemri.watameen`.
+1. Before you start, ask the user one question that covers everything: may you download Watameen and its suggested local model (about 4.4 GB, or a model already on the computer), do they accept the [terms](https://github.com/elemri/watameen-omarchy/blob/main/review/v0.1.1/TERMS.txt), and may you add the bar widget, which Omarchy runs without a sandbox? If they want a different model, have them run `./install` themselves.
+2. After a yes, run the install block above with its last line changed to `printf '\n' | ./install`. This accepts the suggested model; without any input `./install` stops. Stop if `sha256sum -c` fails. The download can take several minutes, so run it in the background and write its output to a file.
+3. It worked when the output ends with `Watameen: SUPER + D` and the exit code is 0. If it ends with `Cancelled.`, Super+D is already taken: have the user run `./install` in a terminal and answer its questions.
+4. Add the bar widget: `omarchy plugin add https://github.com/elemri/watameen-omarchy.git --enable --yes`.
+5. Ask the user to test it: highlight a word with the mouse, leave the pointer on it and press Super+D.
+6. Leave the menus to the user: `watameen settings`, `watameen models` and `watameen setup`. Never type or store a key for them. Do not run `watameen --help`; it starts Watameen instead of printing help.
+7. Keep the extracted folder. To remove Watameen, run `./install --remove` in it, then `omarchy plugin remove io.github.elemri.watameen`.
 
 ## Install the widget
 
