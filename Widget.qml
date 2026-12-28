@@ -16,11 +16,23 @@ BarWidget {
 
   readonly property string releasePage: "https://github.com/elemri/watameen-omarchy/releases/latest"
   readonly property string releaseApi: "https://api.github.com/repos/elemri/watameen-omarchy/releases/latest"
-  // The wrapper's manifest version is pinned to the release's version at release time.
-  property var installedVersion: null
+  readonly property string installedVersionFile: homeDir !== "" ? (homeDir + "/.local/share/watameen-app/installed-version") : ""
+  readonly property string installedStateFile: homeDir !== "" ? (homeDir + "/.local/share/watameen/omarchy-installed.json") : ""
+  // The plugin manifest version and the installed app version are tracked separately
+  // so updating the plugin before the app still shows the update dot, and a newer
+  // GitHub release updates the plugin first before running setup.
+  property var pluginVersion: null
+  property var installedAppVersion: null
   property var latestVersion: null
-  readonly property bool updateAvailable: installedVersion !== null && latestVersion !== null
-    && compareVersions(latestVersion, installedVersion) > 0
+  readonly property var targetVersion: {
+    if (pluginVersion === null) return latestVersion
+    if (latestVersion === null) return pluginVersion
+    return compareVersions(latestVersion, pluginVersion) > 0 ? latestVersion : pluginVersion
+  }
+  readonly property bool remoteNewerThanPlugin: pluginVersion !== null && latestVersion !== null
+    && compareVersions(latestVersion, pluginVersion) > 0
+  readonly property bool updateAvailable: installed && installedAppVersion !== null && targetVersion !== null
+    && compareVersions(targetVersion, installedAppVersion) > 0
   readonly property string homeDir: Quickshell.env("HOME") || ""
   // Start true so the bar does not flash "Set up Watameen" before the first probe finishes.
   property bool installed: true
@@ -47,7 +59,11 @@ BarWidget {
   }
 
   function check() {
-    if (homeDir !== "" && !installProbe.running) installProbe.running = true
+    if (homeDir !== "") {
+      if (!installProbe.running) installProbe.running = true
+      installedVersionView.reload()
+      installedStateView.reload()
+    }
     if (uid === "") {
       status = "unknown"
       return
@@ -57,6 +73,22 @@ BarWidget {
     pending = true
     probe.running = true
     deadline.restart()
+  }
+
+  function refreshInstalledAppVersion() {
+    var v = parseVersion((installedVersionView.text() || "").trim())
+    if (v !== null) {
+      installedAppVersion = v
+      return
+    }
+    try {
+      var st = JSON.parse(installedStateView.text() || "")
+      if (st && typeof st === "object") {
+        installedAppVersion = st.blocks ? [0, 1, 1] : [0, 1, 0]
+        return
+      }
+    } catch (e) {}
+    installedAppVersion = null
   }
 
   // "v1.2.3" or "1.2.3" as [1, 2, 3]; anything else, a hostile tag included, is null.
@@ -73,7 +105,7 @@ BarWidget {
   }
 
   function checkRelease() {
-    if (releaseProbe.running || installedVersion === null) return
+    if (releaseProbe.running || pluginVersion === null) return
     releaseDeadline.restart()
     releaseProbe.running = true
   }
@@ -81,6 +113,16 @@ BarWidget {
   // Opens Omarchy's own floating terminal so the user sees and answers everything.
   function startSetup() {
     Quickshell.execDetached(["/usr/bin/omarchy-launch-floating-terminal-with-presentation", "'" + setupScript.replace(/'/g, "'\\''") + "'"])
+  }
+
+  // Updates the plugin through Omarchy first when GitHub is ahead of this plugin,
+  // then runs the matching reviewed setup script.
+  function startUpdate() {
+    var quotedSetup = "'" + setupScript.replace(/'/g, "'\\''") + "'"
+    var cmd = remoteNewerThanPlugin
+      ? ("omarchy plugin update io.github.elemri.watameen && " + quotedSetup)
+      : quotedSetup
+    Quickshell.execDetached(["/usr/bin/omarchy-launch-floating-terminal-with-presentation", cmd])
   }
 
   function openReleasePage() {
@@ -140,12 +182,30 @@ BarWidget {
     printErrors: false
     onLoaded: {
       try {
-        root.installedVersion = root.parseVersion(JSON.parse(text()).version)
+        root.pluginVersion = root.parseVersion(JSON.parse(text()).version)
       } catch (e) {
-        root.installedVersion = null
+        root.pluginVersion = null
       }
       root.checkRelease()
     }
+  }
+
+  FileView {
+    id: installedVersionView
+    path: root.installedVersionFile
+    blockLoading: false
+    printErrors: false
+    onLoaded: root.refreshInstalledAppVersion()
+    onLoadFailed: root.refreshInstalledAppVersion()
+  }
+
+  FileView {
+    id: installedStateView
+    path: root.installedStateFile
+    blockLoading: false
+    printErrors: false
+    onLoaded: root.refreshInstalledAppVersion()
+    onLoadFailed: root.refreshInstalledAppVersion()
   }
 
   Process {
@@ -184,7 +244,7 @@ BarWidget {
 
   Timer {
     interval: 86400000
-    running: root.installedVersion !== null
+    running: root.pluginVersion !== null
     repeat: true
     onTriggered: root.checkRelease()
   }
@@ -233,7 +293,7 @@ BarWidget {
 
     onPressed: function(b) {
       if (b === Qt.LeftButton) {
-        if (root.updateAvailable) root.startSetup()
+        if (root.updateAvailable) root.startUpdate()
         else if (root.status !== "running") root.openReleasePage()
       } else if (b === Qt.MiddleButton) {
         root.check()

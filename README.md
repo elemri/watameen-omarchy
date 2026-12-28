@@ -23,8 +23,9 @@ release (3.7 MB), checks its SHA-256, checks for a local vision AI on your compu
 [terms](https://github.com/elemri/watameen-omarchy/blob/main/review/v0.1.2/TERMS.txt), and asks before downloading a
 model (about 4.3 GB) or installing Watameen. Once set up, the usual Watameen icon takes its place.
 
-- **Computer:** x86-64 Omarchy in Hyprland and a GPU that runs CUDA 12.8 (NVIDIA) or Vulkan. [Dependencies](#dependencies)
-  lists the rest.
+- **Computer:** x86-64 Omarchy in Hyprland, plus a GPU that runs CUDA 12.8 (NVIDIA) or Vulkan for Watameen's own
+  downloaded models (a running local AI server handles its own hardware, and a selected local file on the light profile
+  can also run on CPU). [Dependencies](#dependencies) lists the rest.
 - **Screenshots** need a model that understands pictures.
 - **Review first:** the [0.1.0 installer](https://github.com/elemri/watameen-omarchy/tree/main/review/v0.1.0), the
   [0.1.1 installer](https://github.com/elemri/watameen-omarchy/tree/main/review/v0.1.1), and the
@@ -91,15 +92,17 @@ Run these in a terminal inside the user's Hyprland session. No administrator pri
 ## Dependencies
 
 - Bar item: Omarchy's shell (Quickshell) and `pgrep` from procps-ng, both part of Omarchy.
-- Watameen: Python 3.12 or later, GTK 4.14 or later, gtk4-layer-shell, wl-clipboard, grim, slurp, curl and a GPU
-  that runs CUDA 12.8 (NVIDIA) or Vulkan. The model and its runtime are separate downloads under their publishers'
-  licenses; `THIRD-PARTY.txt` in the archive lists the licenses of the components inside it.
+- Watameen: Python 3.12 or later, GTK 4.14 or later, gtk4-layer-shell, wl-clipboard, grim, slurp, curl, and a GPU
+  that runs CUDA 12.8 (NVIDIA) or Vulkan for Watameen's own downloaded models (not required when connecting to a running
+  local AI server or running a selected light-profile file on CPU). The model and its runtime are separate downloads
+  under their publishers' licenses; `THIRD-PARTY.txt` in the archive lists the licenses of the components inside it.
 
 ## Privacy in full
 
 - The bar item sends no reading, highlight or setting anywhere. Every 15 seconds it checks locally whether
-  `~/.local/bin/watameen` exists (`/usr/bin/test -x`) and whether `watameend` runs (`/usr/bin/pgrep`). It opens
-  Omarchy's terminal with `setup` only when you press **Set up Watameen**.
+  `~/.local/bin/watameen` exists (`/usr/bin/test -x`), whether `watameend` runs (`/usr/bin/pgrep`), and which app
+  version is installed. It opens Omarchy's terminal with `setup` only when you press **Set up Watameen** or press the
+  bar icon while the new-version dot is showing (updating the plugin first through Omarchy when a newer release is out).
 - Once a day (and once when the bar starts) it asks GitHub's latest-release endpoint for this repository
   (`api.github.com/repos/elemri/watameen-omarchy/releases/latest`) with `/usr/bin/curl`, to show the new-version dot.
   GitHub sees one request a day with your network address and no reading. The request carries no cookie, account or
