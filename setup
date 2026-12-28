@@ -32,8 +32,8 @@ for arg in "$@"; do
       ;;
     --remove) remove=1 ;;
     -h|--help)
-      echo "Usage: setup [--yes [--use-existing | --download] | --remove]"
-      echo "  --yes           Run without keyboard input (requires --use-existing or --download when a local vision AI is found)."
+      echo "Usage: setup [--yes] [--use-existing | --download] | setup --remove"
+      echo "  --yes           Run without keyboard input (exits 2 if a choice or shortcut confirmation is needed)."
       echo "  --use-existing  Use a vision-capable local AI already on this computer."
       echo "  --download      Download Watameen's suggested local model."
       echo "  --remove        Remove Watameen and restore its shortcuts."
@@ -41,7 +41,7 @@ for arg in "$@"; do
       ;;
     *)
       echo "Unknown option: $arg" >&2
-      echo "Usage: setup [--yes [--use-existing | --download] | --remove]" >&2
+      echo "Usage: setup [--yes] [--use-existing | --download] | setup --remove" >&2
       exit 2
       ;;
   esac
@@ -220,18 +220,14 @@ cd "$folder"
 exec python3 - "$yes" "$mode" "$terms" "$version" "$installed_version_file" 3<&0 <<'PY'
 import codecs
 from contextlib import contextmanager
-import importlib.machinery
-import importlib.util
 import json
 import os
 from pathlib import Path
 import pty
-import re
 import select
 import signal
 import subprocess
 import sys
-import termios
 
 # Keep the verified release cache free of __pycache__ files so verify_cache stays exact.
 sys.dont_write_bytecode = True
@@ -241,36 +237,11 @@ MODE = sys.argv[2]
 TERMS = sys.argv[3]
 VERSION = sys.argv[4]
 INSTALLED_VERSION_FILE = Path(sys.argv[5])
-HOME = Path.home()
-SHARE = HOME / ".local/share/watameen"
-MODEL_DIR = SHARE / "omarchy-model"
-INSTALLED_STATE = SHARE / "omarchy-installed.json"
+INSTALLED_STATE = Path.home() / ".local/share/watameen/omarchy-installed.json"
 
 _DEFER_SIGNALS = False
-_PENDING_SIGNAL = 0
 _ACTIVE_PROC: subprocess.Popen | None = None
 _FORWARDED_CANCEL = False
-_INSTALL_MOD = None
-
-
-def load_install_module():
-    global _INSTALL_MOD
-    if _INSTALL_MOD is None:
-        loader = importlib.machinery.SourceFileLoader("watameen_install", str(Path("./install").resolve()))
-        spec = importlib.util.spec_from_loader(loader.name, loader)
-        if spec is None:
-            raise RuntimeError("Could not load verified installer module.")
-        mod = importlib.util.module_from_spec(spec)
-        loader.exec_module(mod)
-        _INSTALL_MOD = mod
-    return _INSTALL_MOD
-
-
-def daemon_running() -> bool:
-    try:
-        return load_install_module().daemon() is not None
-    except Exception:
-        return False
 
 
 def forward_cancel_once():
@@ -283,16 +254,9 @@ def forward_cancel_once():
             pass
 
 
-def _on_signal(signum, _frame):
-    global _PENDING_SIGNAL
-    _PENDING_SIGNAL = signum
+def _on_signal(_signum, _frame):
     if not _DEFER_SIGNALS:
         forward_cancel_once()
-        raise KeyboardInterrupt
-
-
-def check_cancel():
-    if _PENDING_SIGNAL:
         raise KeyboardInterrupt
 
 
@@ -312,42 +276,6 @@ signal.signal(signal.SIGTERM, _on_signal)
 signal.signal(signal.SIGHUP, _on_signal)
 
 
-def read_verified_manifest() -> dict | None:
-    vf = MODEL_DIR / "verified.json"
-    if not vf.is_file() or vf.is_symlink():
-        return None
-    try:
-        data = json.loads(vf.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else None
-    except Exception:
-        return None
-
-
-def installed_shortcut(out_tail: str = "") -> str:
-    try:
-        if INSTALLED_STATE.is_file() and not INSTALLED_STATE.is_symlink():
-            key = json.loads(INSTALLED_STATE.read_text(encoding="utf-8")).get("key", "")
-            if key == "SUPER + ALT + D":
-                return "Super+Alt+D"
-            if key == "SUPER + D":
-                return "Super+D"
-    except Exception:
-        pass
-    m = re.search(r"Watameen:\s*(SUPER \+ ALT \+ D|SUPER \+ D)\b", out_tail)
-    return "Super+Alt+D" if (m and "ALT" in m.group(1)) else "Super+D"
-
-
-def need_model_reselect() -> bool:
-    manifest = read_verified_manifest()
-    if not manifest:
-        return False
-    # ./install reuses a verified omarchy-model bundle on update. Park it only
-    # when the caller explicitly asks to switch between a local AI and download.
-    return (MODE == "download" and bool(manifest.get("choice"))) or (
-        MODE == "existing" and not manifest.get("choice")
-    )
-
-
 def wait_unwind(proc: subprocess.Popen | None):
     if proc is None or proc.poll() is not None:
         return
@@ -364,48 +292,49 @@ def wait_unwind(proc: subprocess.Popen | None):
             proc.wait()
 
 
-def run_pty(cmd: list[str], interactive: bool) -> tuple[int, str, Path | None, bool, tuple[str, int] | None]:
+def installed_shortcut() -> str:
+    try:
+        if INSTALLED_STATE.is_file() and not INSTALLED_STATE.is_symlink():
+            key = json.loads(INSTALLED_STATE.read_text(encoding="utf-8")).get("key", "")
+            if key == "SUPER + ALT + D":
+                return "Super+Alt+D"
+    except Exception:
+        pass
+    return "Super+D"
+
+
+def write_installed_version():
+    tmp = INSTALLED_VERSION_FILE.with_suffix(".tmp")
+    tmp.write_text(VERSION + "\n", encoding="utf-8")
+    tmp.replace(INSTALLED_VERSION_FILE)
+
+
+def run_installer(cmd: list[str]) -> int:
     global _ACTIVE_PROC, _FORWARDED_CANCEL
-    master, slave = pty.openpty()
-    if not interactive:
-        attrs = termios.tcgetattr(slave)
-        attrs[3] &= ~termios.ECHO
-        termios.tcsetattr(slave, termios.TCSANOW, attrs)
     _FORWARDED_CANCEL = False
-    # Always isolate ./install in its own session so terminal Ctrl+C reaches
-    # only setup and is forwarded once, protecting ./install's rollback.
+    if YES:
+        # Unattended mode reads no input; keep ./install isolated so Ctrl+C is forwarded once.
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, start_new_session=True)
+        _ACTIVE_PROC = proc
+        try:
+            return proc.wait()
+        except BaseException:
+            with defer_cancel():
+                wait_unwind(proc)
+            raise
+        finally:
+            _ACTIVE_PROC = None
+
+    # Interactive mode: isolate ./install in its own session on a PTY so terminal
+    # Ctrl+C reaches only setup and is forwarded once, protecting rollback.
+    master, slave = pty.openpty()
     proc = subprocess.Popen(
         cmd, stdin=slave, stdout=slave, stderr=slave, close_fds=True, start_new_session=True,
     )
     _ACTIVE_PROC = proc
     os.close(slave)
-
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
-    user_in = os.fdopen(3, "r", encoding="utf-8", errors="replace", closefd=False)
-    buf = out_tail = ""
-    install_backup_path: Path | None = None
-    found_suitable_vision = False
-    found_ambiguous_vision = False
-    sent_shortcut = sent_choice = shortcut_taken = False
-    abort_reason: tuple[str, int] | None = None
-    stdin_open = interactive
-
-    def handle_line(line: str):
-        nonlocal install_backup_path, found_suitable_vision, found_ambiguous_vision
-        s = line.strip()
-        if s.startswith("Backup:"):
-            p = Path(s.split(":", 1)[1].strip())
-            if p.is_dir():
-                install_backup_path = p
-        if "— already here, reads your screen" in s:
-            found_suitable_vision = True
-        if ("reads pictures but may be too small" in s
-                or "couldn’t confirm that" in s
-                or "couldn't confirm that" in s):
-            found_ambiguous_vision = True
-        sys.stdout.write(line)
-        sys.stdout.flush()
-
+    stdin_open = True
     try:
         while True:
             watch = [master, 3] if stdin_open else [master]
@@ -429,79 +358,15 @@ def run_pty(cmd: list[str], interactive: bool) -> tuple[int, str, Path | None, b
                     break
                 if not chunk:
                     break
-                text = decoder.decode(chunk).replace("\r\n", "\n")
-                buf += text
-                out_tail = (out_tail + text)[-4096:]
-
-                if interactive:
-                    sys.stdout.write(text)
-                    sys.stdout.flush()
-                    while "\n" in buf:
-                        line, buf = buf.split("\n", 1)
-                        s = line.strip()
-                        if s.startswith("Backup:"):
-                            p = Path(s.split(":", 1)[1].strip())
-                            if p.is_dir():
-                                install_backup_path = p
-                    continue
-
-                while "\n" in buf:
-                    line, buf = buf.split("\n", 1)
-                    handle_line(line + "\n")
-
-                if not sent_shortcut and "Super+D is taken. Use free Super+Alt+D instead? [y/N]" in buf:
-                    sent_shortcut = shortcut_taken = True
-                    buf = ""
-                    if YES:
-                        os.write(master, b"n\n")
-                    else:
-                        sys.stdout.write("Super+D is taken. Use Super+Alt+D instead? [y/N] ")
-                        sys.stdout.flush()
-                        ans = user_in.readline()
-                        os.write(master, ((ans.strip() if ans else "n") + "\n").encode())
-                    continue
-
-                if not sent_choice and buf.endswith("Choose: "):
-                    sent_choice = True
-                    buf = ""
-                    if MODE == "existing":
-                        if found_suitable_vision:
-                            os.write(master, b"\n")
-                        else:
-                            abort_reason = (
-                                "No vision-capable local AI was found. Pass --download or run setup interactively to choose.",
-                                1,
-                            )
-                            os.write(master, b"q\n")
-                    else:
-                        # Bare --yes: refuse to guess when any vision or unconfirmed local AI is present.
-                        if found_suitable_vision or found_ambiguous_vision:
-                            abort_reason = (
-                                "A local vision AI is already available. Pass --yes --use-existing or --yes --download.",
-                                2,
-                            )
-                            os.write(master, b"q\n")
-                        else:
-                            os.write(master, b"\n")
-                    continue
-
-                if "\r" in buf:
-                    sys.stdout.write(buf)
-                    sys.stdout.flush()
-                    buf = ""
+                sys.stdout.write(decoder.decode(chunk))
+                sys.stdout.flush()
             elif proc.poll() is not None:
                 break
-        tail = decoder.decode(b"", final=True).replace("\r\n", "\n")
+        tail = decoder.decode(b"", final=True)
         if tail:
-            if interactive:
-                sys.stdout.write(tail)
-                sys.stdout.flush()
-            else:
-                buf += tail
-        if buf and not interactive:
-            handle_line(buf)
-        rc = proc.wait()
-        return rc, out_tail, install_backup_path, shortcut_taken, abort_reason
+            sys.stdout.write(tail)
+            sys.stdout.flush()
+        return proc.wait()
     except BaseException:
         with defer_cancel():
             wait_unwind(proc)
@@ -511,94 +376,30 @@ def run_pty(cmd: list[str], interactive: bool) -> tuple[int, str, Path | None, b
         os.close(master)
 
 
-def write_installed_version():
-    tmp = INSTALLED_VERSION_FILE.with_suffix(".tmp")
-    tmp.write_text(VERSION + "\n", encoding="utf-8")
-    tmp.replace(INSTALLED_VERSION_FILE)
-
-
 def main():
     print(f"\nTerms: {TERMS}\n", flush=True)
-    backup_dir: Path | None = None
-    install_backup_path: Path | None = None
-    before_backups = set(SHARE.glob("omarchy-backup-*")) if SHARE.is_dir() else set()
-    was_running = False
-    restored = False
-    out_tail = ""
-    shortcut_taken = False
-    abort_reason: tuple[str, int] | None = None
+    cmd = ["./install"]
+    if YES:
+        cmd.append("--yes")
+    if MODE == "existing":
+        cmd.append("--use-existing")
+    elif MODE == "download":
+        cmd.append("--download")
 
-    def restore_parked():
-        nonlocal restored
-        if restored or backup_dir is None:
-            return
-        restored = True
-        if backup_dir.exists() and not MODEL_DIR.exists():
-            backup_dir.rename(MODEL_DIR)
-        if was_running and not daemon_running():
-            try:
-                load_install_module().start()
-            except Exception as exc:
-                sys.stderr.write(f"Watameen: Could not restart the prior daemon: {exc}\n")
-
-    try:
-        if need_model_reselect() and MODEL_DIR.is_dir() and not MODEL_DIR.is_symlink():
-            was_running = daemon_running()
-            with defer_cancel():
-                backup_dir = SHARE / f"omarchy-model.setup-bak.{os.getpid()}"
-                MODEL_DIR.rename(backup_dir)
-            check_cancel()
-
-        if not YES and not MODE:
-            rc, out_tail, install_backup_path, shortcut_taken, abort_reason = run_pty(["./install"], interactive=True)
-        elif MODE == "download":
-            rc, out_tail, install_backup_path, shortcut_taken, abort_reason = run_pty(
-                ["./install", "--accept-suggested-model"], interactive=not YES
-            )
-        else:
-            rc, out_tail, install_backup_path, shortcut_taken, abort_reason = run_pty(["./install"], interactive=False)
-
-        if abort_reason is not None:
-            with defer_cancel():
-                restore_parked()
-            sys.stderr.write(abort_reason[0] + "\n")
-            sys.exit(abort_reason[1])
-
-        if rc != 0:
-            with defer_cancel():
-                restore_parked()
-            if shortcut_taken and YES:
-                if MODE == "existing":
-                    sys.stderr.write("Super+D is already taken. Run setup --use-existing in a terminal to confirm Super+Alt+D.\n")
-                elif MODE == "download":
-                    sys.stderr.write("Super+D is already taken. Run setup --download in a terminal to confirm Super+Alt+D.\n")
-                else:
-                    sys.stderr.write("Super+D is already taken. Run setup in a terminal to confirm Super+Alt+D.\n")
-            sys.exit(rc)
-
-        if backup_dir is not None and backup_dir.exists():
-            if install_backup_path is None and SHARE.is_dir():
-                created = sorted(set(SHARE.glob("omarchy-backup-*")) - before_backups,
-                                 key=lambda p: p.stat().st_mtime_ns)
-                if created:
-                    install_backup_path = created[-1]
-            if install_backup_path is not None and install_backup_path.is_dir() and not (install_backup_path / "model").exists():
-                backup_dir.rename(install_backup_path / "model")
-    except BaseException:
-        with defer_cancel():
-            restore_parked()
-        raise
+    rc = run_installer(cmd)
+    if rc != 0:
+        sys.exit(rc)
 
     write_installed_version()
-    shortcut = installed_shortcut(out_tail)
+    shortcut = installed_shortcut()
     print(f"\nReady. Highlight a word, leave the pointer on it and press {shortcut}.")
 
 
 try:
     main()
-except (KeyboardInterrupt, EOFError):
+except KeyboardInterrupt:
     sys.stderr.write("\nCancelled.\n")
-    sys.exit(1)
+    sys.exit(130)
 except RuntimeError as exc:
     sys.stderr.write(f"Watameen: {exc}\n")
     sys.exit(1)
