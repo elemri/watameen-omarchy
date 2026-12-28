@@ -18,16 +18,17 @@ omarchy plugin add https://github.com/elemri/watameen-omarchy.git --enable
 ```
 
 Then press **Set up Watameen** in the bar. Adding the plugin installs nothing and starts no daemon (it only checks
-GitHub once a day for the new-version dot). Pressing the button opens Omarchy's terminal, downloads the pinned 0.1.1
-release (3.5 MB), checks its SHA-256, checks for a local vision AI on your computer, shows the
-[terms](https://github.com/elemri/watameen-omarchy/blob/main/review/v0.1.1/TERMS.txt), and asks before downloading a
+GitHub once a day for the new-version dot). Pressing the button opens Omarchy's terminal, downloads the pinned 0.1.2
+release (3.7 MB), checks its SHA-256, checks for a local vision AI on your computer, shows the
+[terms](https://github.com/elemri/watameen-omarchy/blob/main/review/v0.1.2/TERMS.txt), and asks before downloading a
 model (about 4.3 GB) or installing Watameen. Once set up, the usual Watameen icon takes its place.
 
 - **Computer:** x86-64 Omarchy in Hyprland and a GPU that runs CUDA 12.8 (NVIDIA) or Vulkan. [Dependencies](#dependencies)
   lists the rest.
 - **Screenshots** need a model that understands pictures.
-- **Review first:** the [0.1.0 installer](https://github.com/elemri/watameen-omarchy/tree/main/review/v0.1.0) and the
-  [0.1.1 installer with its download limits and terms](https://github.com/elemri/watameen-omarchy/tree/main/review/v0.1.1).
+- **Review first:** the [0.1.0 installer](https://github.com/elemri/watameen-omarchy/tree/main/review/v0.1.0), the
+  [0.1.1 installer](https://github.com/elemri/watameen-omarchy/tree/main/review/v0.1.1), and the
+  [0.1.2 installer with its download limits and terms](https://github.com/elemri/watameen-omarchy/tree/main/review/v0.1.2).
 
 <details>
 <summary>Manual install (five lines, without the bar button)</summary>
@@ -36,10 +37,10 @@ Run these lines in a terminal inside your Hyprland session on x86-64 Omarchy. Th
 against the SHA-256 printed here and stops everything after it if they differ:
 
 ```bash
-curl -fLO https://github.com/elemri/watameen-omarchy/releases/download/v0.1.1/watameen-0.1.1-omarchy-x86_64.tar.gz &&
-echo "dc781adb63154f58c5c3de0c228e22462808221113df6c918f0fac7962c1d529  watameen-0.1.1-omarchy-x86_64.tar.gz" | sha256sum -c - &&
-tar -xzf watameen-0.1.1-omarchy-x86_64.tar.gz &&
-cd watameen-0.1.1-omarchy-x86_64 &&
+curl -fLO https://github.com/elemri/watameen-omarchy/releases/download/v0.1.2/watameen-0.1.2-omarchy-x86_64.tar.gz &&
+echo "b8ee0ad3c89d447e8a0e1cdd0be4e9191c6a0a3f0cbc28a27cc2021faa613254  watameen-0.1.2-omarchy-x86_64.tar.gz" | sha256sum -c - &&
+tar -xzf watameen-0.1.2-omarchy-x86_64.tar.gz &&
+cd watameen-0.1.2-omarchy-x86_64 &&
 ./install
 ```
 
@@ -72,7 +73,7 @@ The full list is section 5 of `TERMS.txt` in the archive, repeated under [Privac
 
 Run these in a terminal inside the user's Hyprland session. No administrator privileges are needed; do not add them.
 
-1. Before you start, ask the user one question that covers everything: may you add Watameen (which Omarchy runs without a sandbox), do they accept the [terms](https://github.com/elemri/watameen-omarchy/blob/main/review/v0.1.1/TERMS.txt), may you download Watameen's suggested local model (about 4.3 GB) if no vision-capable local AI is found, and if they already have one (Ollama or LM Studio), should Watameen use it or download Watameen's model instead? If they want to pick a specific model themselves, have them press **Set up Watameen** in the bar instead.
+1. Before you start, ask the user one question that covers everything: may you add Watameen (which Omarchy runs without a sandbox), do they accept the [terms](https://github.com/elemri/watameen-omarchy/blob/main/review/v0.1.2/TERMS.txt), may you download Watameen's suggested local model (about 4.3 GB) if no vision-capable local AI is found, and if they already have one (Ollama or LM Studio), should Watameen use it or download Watameen's model instead? If they want to pick a specific model themselves, have them press **Set up Watameen** in the bar instead.
 2. After a yes, add and enable the plugin:
    ```bash
    omarchy plugin add https://github.com/elemri/watameen-omarchy.git --enable --yes
@@ -84,7 +85,7 @@ Run these in a terminal inside the user's Hyprland session. No administrator pri
    Use `--yes --use-existing` instead if the user chose their existing local AI.
 4. It worked when the output ends with `Ready. Highlight a word, leave the pointer on it and press Super+D.` (or `Super+Alt+D`) and the exit code is 0. If it says Super+D is already taken, have the user run `~/.config/omarchy/plugins/io.github.elemri.watameen/setup --download` (or `--use-existing`, matching their choice, without `--yes`) in a terminal so it asks only to confirm `Super+Alt+D`.
 5. Ask the user to test it with the shortcut setup confirmed: highlight a word with the mouse, leave the pointer on it and press that shortcut.
-6. Leave the menus to the user: `watameen settings`, `watameen models` and `watameen setup`. Never type or store a key for them. Do not run `watameen --help`; it starts Watameen instead of printing help.
+6. Leave the menus to the user: `watameen settings`, `watameen models` and `watameen setup`. Never type or store a key for them.
 7. To remove Watameen, run `~/.config/omarchy/plugins/io.github.elemri.watameen/setup --remove && omarchy plugin remove io.github.elemri.watameen`.
 
 ## Dependencies
