@@ -16,8 +16,10 @@ BarWidget {
 
   readonly property string releasePage: "https://github.com/elemri/watameen-omarchy/releases/latest"
   readonly property string releaseApi: "https://api.github.com/repos/elemri/watameen-omarchy/releases/latest"
-  readonly property string installedVersionFile: homeDir !== "" ? (homeDir + "/.local/share/watameen-app/installed-version") : ""
   readonly property string installedStateFile: homeDir !== "" ? (homeDir + "/.local/share/watameen/omarchy-installed.json") : ""
+  // Pinned watameend SHA-256 for this plugin's release, so a manual ./install of
+  // this version is recognized even if omarchy-installed.json carries no version field.
+  readonly property string pinnedDaemonSha256: "2377ee139a672f26ce95dd5d2b25f94218d9e009326eca877764b6f663c87c35"
   // The plugin manifest version and the installed app version are tracked separately
   // so updating the plugin before the app still shows the update dot, and a newer
   // GitHub release updates the plugin first before running setup.
@@ -61,7 +63,6 @@ BarWidget {
   function check() {
     if (homeDir !== "") {
       if (!installProbe.running) installProbe.running = true
-      installedVersionView.reload()
       installedStateView.reload()
     }
     if (uid === "") {
@@ -76,14 +77,18 @@ BarWidget {
   }
 
   function refreshInstalledAppVersion() {
-    var v = parseVersion((installedVersionView.text() || "").trim())
-    if (v !== null) {
-      installedAppVersion = v
-      return
-    }
     try {
       var st = JSON.parse(installedStateView.text() || "")
       if (st && typeof st === "object") {
+        var explicit = st.version ? parseVersion(st.version) : null
+        if (explicit !== null) {
+          installedAppVersion = explicit
+          return
+        }
+        if (pluginVersion !== null && st.bins && st.bins.watameend === pinnedDaemonSha256) {
+          installedAppVersion = pluginVersion
+          return
+        }
         installedAppVersion = st.blocks ? [0, 1, 1] : [0, 1, 0]
         return
       }
@@ -116,11 +121,12 @@ BarWidget {
   }
 
   // Updates the plugin through Omarchy first when GitHub is ahead of this plugin,
-  // then runs the matching reviewed setup script.
+  // and passes --require-version so skipping or an unchanged checkout never runs
+  // an older setup script.
   function startUpdate() {
     var quotedSetup = "'" + setupScript.replace(/'/g, "'\\''") + "'"
     var cmd = remoteNewerThanPlugin
-      ? ("omarchy plugin update io.github.elemri.watameen && " + quotedSetup)
+      ? ("omarchy plugin update io.github.elemri.watameen && " + quotedSetup + " --require-version " + latestVersion.join("."))
       : quotedSetup
     Quickshell.execDetached(["/usr/bin/omarchy-launch-floating-terminal-with-presentation", cmd])
   }
@@ -186,17 +192,9 @@ BarWidget {
       } catch (e) {
         root.pluginVersion = null
       }
+      root.refreshInstalledAppVersion()
       root.checkRelease()
     }
-  }
-
-  FileView {
-    id: installedVersionView
-    path: root.installedVersionFile
-    blockLoading: false
-    printErrors: false
-    onLoaded: root.refreshInstalledAppVersion()
-    onLoadFailed: root.refreshInstalledAppVersion()
   }
 
   FileView {

@@ -14,13 +14,13 @@ archive="$home/$name.tar.gz"
 folder="$home/$name"
 prev_archive="$home/$prev_name.tar.gz"
 prev_folder="$home/$prev_name"
-installed_version_file="$home/installed-version"
 
 yes=0
 remove=0
 mode=""
-for arg in "$@"; do
-  case "$arg" in
+require_version=""
+while (($#)); do
+  case "$1" in
     --yes) yes=1 ;;
     --use-existing)
       [[ -z $mode || $mode == existing ]] || { echo "Choose either --use-existing or --download, not both." >&2; exit 2; }
@@ -29,6 +29,11 @@ for arg in "$@"; do
     --download)
       [[ -z $mode || $mode == download ]] || { echo "Choose either --use-existing or --download, not both." >&2; exit 2; }
       mode=download
+      ;;
+    --require-version)
+      shift
+      (($#)) || { echo "Missing version after --require-version." >&2; exit 2; }
+      require_version="$1"
       ;;
     --remove) remove=1 ;;
     -h|--help)
@@ -40,12 +45,28 @@ for arg in "$@"; do
       exit 0
       ;;
     *)
-      echo "Unknown option: $arg" >&2
+      echo "Unknown option: $1" >&2
       echo "Usage: setup [--yes] [--use-existing | --download] | setup --remove" >&2
       exit 2
       ;;
   esac
+  shift
 done
+
+if [[ -n $require_version ]]; then
+  if ! python3 - "$version" "$require_version" <<'PY'
+import re, sys
+def parse(s):
+    m = re.fullmatch(r"v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})", s)
+    return tuple(map(int, m.groups())) if m else None
+have, want = parse(sys.argv[1]), parse(sys.argv[2])
+sys.exit(0 if have and want and have >= want else 1)
+PY
+  then
+    echo "Watameen plugin was not updated to $require_version (still at $version). Nothing was changed." >&2
+    exit 1
+  fi
+fi
 
 mkdir -p "$home"
 lock_dir="${XDG_RUNTIME_DIR:-$home}"
@@ -159,7 +180,6 @@ PY
 if (( remove )); then
   installed_state="$HOME/.local/share/watameen/omarchy-installed.json"
   if [[ ! -e $installed_state && ! -e "$HOME/.local/bin/watameen" ]]; then
-    rm -f "$installed_version_file"
     echo "Watameen is not installed."
     exit 0
   fi
@@ -181,9 +201,7 @@ if (( remove )); then
     exit 1
   fi
   cd "$remove_folder"
-  ./install --remove
-  rm -f "$installed_version_file"
-  exit 0
+  exec ./install --remove
 fi
 
 if [[ -e $folder || -e $archive ]]; then
@@ -217,14 +235,11 @@ else
 fi
 
 cd "$folder"
-exec python3 - "$yes" "$mode" "$terms" "$version" "$installed_version_file" 3<&0 <<'PY'
-import codecs
+exec python3 - "$yes" "$mode" "$terms" 3<&0 <<'PY'
 from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
-import pty
-import select
 import signal
 import subprocess
 import sys
@@ -235,8 +250,6 @@ sys.dont_write_bytecode = True
 YES = sys.argv[1] == "1"
 MODE = sys.argv[2]
 TERMS = sys.argv[3]
-VERSION = sys.argv[4]
-INSTALLED_VERSION_FILE = Path(sys.argv[5])
 INSTALLED_STATE = Path.home() / ".local/share/watameen/omarchy-installed.json"
 
 _DEFER_SIGNALS = False
@@ -303,80 +316,8 @@ def installed_shortcut() -> str:
     return "Super+D"
 
 
-def write_installed_version():
-    tmp = INSTALLED_VERSION_FILE.with_suffix(".tmp")
-    tmp.write_text(VERSION + "\n", encoding="utf-8")
-    tmp.replace(INSTALLED_VERSION_FILE)
-
-
-def run_installer(cmd: list[str]) -> int:
-    global _ACTIVE_PROC, _FORWARDED_CANCEL
-    _FORWARDED_CANCEL = False
-    if YES:
-        # Unattended mode reads no input; keep ./install isolated so Ctrl+C is forwarded once.
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, start_new_session=True)
-        _ACTIVE_PROC = proc
-        try:
-            return proc.wait()
-        except BaseException:
-            with defer_cancel():
-                wait_unwind(proc)
-            raise
-        finally:
-            _ACTIVE_PROC = None
-
-    # Interactive mode: isolate ./install in its own session on a PTY so terminal
-    # Ctrl+C reaches only setup and is forwarded once, protecting rollback.
-    master, slave = pty.openpty()
-    proc = subprocess.Popen(
-        cmd, stdin=slave, stdout=slave, stderr=slave, close_fds=True, start_new_session=True,
-    )
-    _ACTIVE_PROC = proc
-    os.close(slave)
-    decoder = codecs.getincrementaldecoder("utf-8")("replace")
-    stdin_open = True
-    try:
-        while True:
-            watch = [master, 3] if stdin_open else [master]
-            r, _, _ = select.select(watch, [], [], 0.2)
-            if stdin_open and 3 in r:
-                try:
-                    data = os.read(3, 1024)
-                except OSError:
-                    data = b""
-                if not data:
-                    stdin_open = False
-                else:
-                    try:
-                        os.write(master, data)
-                    except OSError:
-                        pass
-            if master in r:
-                try:
-                    chunk = os.read(master, 4096)
-                except OSError:
-                    break
-                if not chunk:
-                    break
-                sys.stdout.write(decoder.decode(chunk))
-                sys.stdout.flush()
-            elif proc.poll() is not None:
-                break
-        tail = decoder.decode(b"", final=True)
-        if tail:
-            sys.stdout.write(tail)
-            sys.stdout.flush()
-        return proc.wait()
-    except BaseException:
-        with defer_cancel():
-            wait_unwind(proc)
-        raise
-    finally:
-        _ACTIVE_PROC = None
-        os.close(master)
-
-
 def main():
+    global _ACTIVE_PROC, _FORWARDED_CANCEL
     print(f"\nTerms: {TERMS}\n", flush=True)
     cmd = ["./install"]
     if YES:
@@ -386,11 +327,28 @@ def main():
     elif MODE == "download":
         cmd.append("--download")
 
-    rc = run_installer(cmd)
+    # Inherit the original stdin directly (preserving EOF and single echo) while
+    # isolating ./install in its own session so terminal Ctrl+C reaches only setup
+    # and is forwarded once, protecting ./install's rollback.
+    _FORWARDED_CANCEL = False
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL if YES else 3,
+        start_new_session=True,
+    )
+    _ACTIVE_PROC = proc
+    try:
+        rc = proc.wait()
+    except BaseException:
+        with defer_cancel():
+            wait_unwind(proc)
+        raise
+    finally:
+        _ACTIVE_PROC = None
+
     if rc != 0:
         sys.exit(rc)
 
-    write_installed_version()
     shortcut = installed_shortcut()
     print(f"\nReady. Highlight a word, leave the pointer on it and press {shortcut}.")
 

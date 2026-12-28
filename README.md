@@ -84,7 +84,7 @@ Run these in a terminal inside the user's Hyprland session. No administrator pri
    ~/.config/omarchy/plugins/io.github.elemri.watameen/setup --yes --download
    ```
    Use `--yes --use-existing` instead if the user chose their existing local AI.
-4. It worked when the output ends with `Ready. Highlight a word, leave the pointer on it and press Super+D.` (or `Super+Alt+D`) and the exit code is 0. If it says Super+D is already taken, have the user run `~/.config/omarchy/plugins/io.github.elemri.watameen/setup --download` (or `--use-existing`, matching their choice, without `--yes`) in a terminal so it asks only to confirm `Super+Alt+D`.
+4. It worked when the output ends with `Ready. Highlight a word, leave the pointer on it and press Super+D.` (or `Super+Alt+D`) and the exit code is 0. If it says Super+D is already taken, have the user run `~/.config/omarchy/plugins/io.github.elemri.watameen/setup` (with `--download` or `--use-existing` if they already chose one, without `--yes`) in a terminal to confirm `Super+Alt+D`.
 5. Ask the user to test it with the shortcut setup confirmed: highlight a word with the mouse, leave the pointer on it and press that shortcut.
 6. Leave the menus to the user: `watameen settings`, `watameen models` and `watameen setup`. Never type or store a key for them.
 7. To remove Watameen, run `~/.config/omarchy/plugins/io.github.elemri.watameen/setup --remove && omarchy plugin remove io.github.elemri.watameen`.
