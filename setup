@@ -60,10 +60,10 @@ def parse(s):
     m = re.fullmatch(r"v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})", s)
     return tuple(map(int, m.groups())) if m else None
 have, want = parse(sys.argv[1]), parse(sys.argv[2])
-sys.exit(0 if have and want and have >= want else 1)
+sys.exit(0 if have and want and have == want else 1)
 PY
   then
-    echo "Watameen plugin was not updated to $require_version (still at $version). Nothing was changed." >&2
+    echo "Watameen plugin version ($version) does not match the announced release ($require_version). Nothing was changed." >&2
     exit 1
   fi
 fi

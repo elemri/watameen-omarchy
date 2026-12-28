@@ -5,8 +5,8 @@ import qs.Commons as Commons
 import qs.Ui
 
 // Shows "Set up Watameen" until ~/.local/bin/watameen exists, then whether
-// Watameen's daemon runs for this user, and a dot when GitHub's latest release
-// of this repository is newer than the installed version. Loading the plugin
+// Watameen's daemon runs for this user, and a dot when this plugin or GitHub's
+// latest release is newer than the installed Watameen version. Loading the plugin
 // starts no daemon, downloads nothing, writes no file and changes no setting.
 // Once a day it makes one request to GitHub (api.github.com), which sees the
 // network address and nothing about what the user reads.
@@ -121,8 +121,8 @@ BarWidget {
   }
 
   // Updates the plugin through Omarchy first when GitHub is ahead of this plugin,
-  // and passes --require-version so skipping or an unchanged checkout never runs
-  // an older setup script.
+  // then lets setup verify its pinned version matches the announced release
+  // before downloading or installing.
   function startUpdate() {
     var quotedSetup = "'" + setupScript.replace(/'/g, "'\\''") + "'"
     var cmd = remoteNewerThanPlugin
