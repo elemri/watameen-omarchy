@@ -220,15 +220,24 @@ BarWidget {
     // asking "what does this mean?". Above U+FFFF, so QML needs the surrogate pair.
     text: "\udb84\udf4b"
     dimmed: root.status !== "running"
-    tooltipText: (root.status === "running" ? "Watameen is running. Highlight text and press the shortcut its installer showed."
-      : root.status === "missing" ? "Watameen is not running. Press to open its download page."
-      : root.status === "checking" ? "Checking whether Watameen is running."
-      : "Could not tell whether Watameen is running. Press to open its download page.")
-      + (root.updateAvailable ? " A newer version is out. Press to open its release page." : "")
+    tooltipText: root.updateAvailable
+      ? (root.status === "running" ? "Watameen is running."
+        : root.status === "missing" ? "Watameen is not running."
+        : root.status === "checking" ? "Checking whether Watameen is running."
+        : "Could not tell whether Watameen is running.")
+        + " A newer version is out. Press to update Watameen."
+      : (root.status === "running" ? "Watameen is running. Highlight text and press the shortcut its installer showed."
+        : root.status === "missing" ? "Watameen is not running. Press to open its download page."
+        : root.status === "checking" ? "Checking whether Watameen is running."
+        : "Could not tell whether Watameen is running. Press to open its download page.")
 
     onPressed: function(b) {
-      if (b === Qt.LeftButton && (root.status !== "running" || root.updateAvailable)) root.openReleasePage()
-      else if (b === Qt.MiddleButton) root.check()
+      if (b === Qt.LeftButton) {
+        if (root.updateAvailable) root.startSetup()
+        else if (root.status !== "running") root.openReleasePage()
+      } else if (b === Qt.MiddleButton) {
+        root.check()
+      }
     }
   }
 

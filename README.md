@@ -102,8 +102,9 @@ Run these in a terminal inside the user's Hyprland session. No administrator pri
 - Once a day (and once when the bar starts) it asks GitHub's latest-release endpoint for this repository
   (`api.github.com/repos/elemri/watameen-omarchy/releases/latest`) with `/usr/bin/curl`, to show the new-version dot.
   GitHub sees one request a day with your network address and no reading. The request carries no cookie, account or
-  identifier beyond a fixed `User-Agent`; only the release's tag is read from the answer. It opens the release page
-  only when you press the bar icon.
+  identifier beyond a fixed `User-Agent`; only the release's tag is read from the answer. When the new-version dot is
+  showing, pressing the bar icon runs `setup` in Omarchy's terminal to update Watameen; otherwise pressing it when
+  Watameen is not running opens the release page.
 - By default Watameen answers on your computer: highlights, screenshots and its local history stay there.
 - Checks and questions are off until you add your own key for the AI you choose (Anthropic, OpenAI or Google) with `watameen setup`, or choose a Claude or Codex sign-in there (Gemini has keys only, and only a Codex sign-in looks words up), and say yes to them. A key is billed through the provider's API; a sign-in uses your plan's allowance. Google's free API tier and consumer plans may use what is sent to improve models under your settings with them.
   A check sends the word, the draft answer and at most one known sentence around it, never the screenshot, page,
