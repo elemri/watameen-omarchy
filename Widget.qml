@@ -26,11 +26,9 @@ BarWidget {
   property var pluginVersion: null
   property var installedAppVersion: null
   property var latestVersion: null
-  readonly property var targetVersion: {
-    if (pluginVersion === null) return latestVersion
-    if (latestVersion === null) return pluginVersion
-    return compareVersions(latestVersion, pluginVersion) > 0 ? latestVersion : pluginVersion
-  }
+  // When GitHub's latest published release is known, target that release rather
+  // than an unpublished newer plugin pin from the default branch.
+  readonly property var targetVersion: latestVersion !== null ? latestVersion : pluginVersion
   readonly property bool remoteNewerThanPlugin: pluginVersion !== null && latestVersion !== null
     && compareVersions(latestVersion, pluginVersion) > 0
   readonly property bool updateAvailable: installed && installedAppVersion !== null && targetVersion !== null
@@ -121,13 +119,17 @@ BarWidget {
   }
 
   // Updates the plugin through Omarchy first when GitHub is ahead of this plugin,
-  // then lets setup verify its pinned version matches the announced release
-  // before downloading or installing.
+  // and passes --require-version on both routes whenever GitHub's latest release
+  // is known so a skipped update or an ahead unpublished checkout never installs
+  // the wrong release.
   function startUpdate() {
     var quotedSetup = "'" + setupScript.replace(/'/g, "'\\''") + "'"
-    var cmd = remoteNewerThanPlugin
-      ? ("omarchy plugin update io.github.elemri.watameen && " + quotedSetup + " --require-version " + latestVersion.join("."))
+    var setupCmd = latestVersion !== null
+      ? (quotedSetup + " --require-version " + latestVersion.join("."))
       : quotedSetup
+    var cmd = remoteNewerThanPlugin
+      ? ("omarchy plugin update io.github.elemri.watameen && " + setupCmd)
+      : setupCmd
     Quickshell.execDetached(["/usr/bin/omarchy-launch-floating-terminal-with-presentation", cmd])
   }
 

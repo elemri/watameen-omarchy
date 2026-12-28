@@ -63,7 +63,7 @@ have, want = parse(sys.argv[1]), parse(sys.argv[2])
 sys.exit(0 if have and want and have == want else 1)
 PY
   then
-    echo "Watameen plugin version ($version) does not match the announced release ($require_version). Nothing was changed." >&2
+    echo "Watameen plugin version ($version) does not match the announced release ($require_version). Watameen was not updated." >&2
     exit 1
   fi
 fi
