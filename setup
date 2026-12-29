@@ -2,7 +2,7 @@
 set -euo pipefail
 
 version=0.1.2
-sha256=efde4e4a16c9f1fb57a07e800a77d71a587ca7aef3bf2cda21f971a45ba7fa7c
+sha256=679d82d116eac2976d84fe8da7c5f0b77811eac952d63f90e590cdbba399b4d7
 prev_version=0.1.1
 prev_sha256=dc781adb63154f58c5c3de0c228e22462808221113df6c918f0fac7962c1d529
 name="watameen-$version-omarchy-x86_64"
