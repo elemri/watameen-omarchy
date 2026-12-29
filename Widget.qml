@@ -24,8 +24,10 @@ BarWidget {
   property var installedAppVersion: null
   property var latestVersion: null
   // When GitHub's latest published release is known, target that release rather
-  // than an unpublished newer plugin pin from the default branch.
-  readonly property var targetVersion: latestVersion !== null ? latestVersion : pluginVersion
+  // than an unpublished newer plugin pin from the default branch. Defer the
+  // offline plugin fallback while the GitHub check is still in flight.
+  readonly property var targetVersion: latestVersion !== null ? latestVersion
+    : (releaseProbe.running ? null : pluginVersion)
   readonly property bool remoteNewerThanPlugin: pluginVersion !== null && latestVersion !== null
     && compareVersions(latestVersion, pluginVersion) > 0
   readonly property bool updateAvailable: installed && installedAppVersion !== null && targetVersion !== null
