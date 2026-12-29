@@ -198,9 +198,11 @@ BarWidget {
     id: installedStateView
     path: root.installedStateFile
     blockLoading: false
+    watchChanges: true
     printErrors: false
     onLoaded: root.refreshInstalledAppVersion()
     onLoadFailed: root.refreshInstalledAppVersion()
+    onFileChanged: reload()
   }
 
   Process {
