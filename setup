@@ -234,22 +234,22 @@ else
   fi
 fi
 
+script_path="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$folder"
-exec python3 - "$yes" "$mode" "$terms" 3<&0 <<'PY'
+exec python3 - "$yes" "$mode" "$terms" "$script_path" 3<&0 <<'PY'
 from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import subprocess
 import sys
 
-# Keep the verified release cache free of __pycache__ files so verify_cache stays exact.
-sys.dont_write_bytecode = True
-
 YES = sys.argv[1] == "1"
 MODE = sys.argv[2]
 TERMS = sys.argv[3]
+SETUP_PATH = sys.argv[4]
 INSTALLED_STATE = Path.home() / ".local/share/watameen/omarchy-installed.json"
 
 _DEFER_SIGNALS = False
@@ -329,11 +329,13 @@ def main():
 
     # Inherit the original stdin directly (preserving EOF and single echo) while
     # isolating ./install in its own session so terminal Ctrl+C reaches only setup
-    # and is forwarded once, protecting ./install's rollback.
+    # and is forwarded once, protecting ./install's rollback. Keep __pycache__ out
+    # of the verified release folder so verify_cache stays exact.
     _FORWARDED_CANCEL = False
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.DEVNULL if YES else 3,
+        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
         start_new_session=True,
     )
     _ACTIVE_PROC = proc
@@ -347,6 +349,14 @@ def main():
         _ACTIVE_PROC = None
 
     if rc != 0:
+        if rc != 130:
+            retry_parts = [SETUP_PATH]
+            if MODE == "existing":
+                retry_parts.append("--use-existing")
+            elif MODE == "download":
+                retry_parts.append("--download")
+            retry_cmd = " ".join(shlex.quote(p) for p in retry_parts)
+            sys.stderr.write(f"If the message above asks you to run ./install, run {retry_cmd} instead.\n")
         sys.exit(rc)
 
     shortcut = installed_shortcut()
