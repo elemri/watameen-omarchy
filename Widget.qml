@@ -17,9 +17,6 @@ BarWidget {
   readonly property string releasePage: "https://github.com/elemri/watameen-omarchy/releases/latest"
   readonly property string releaseApi: "https://api.github.com/repos/elemri/watameen-omarchy/releases/latest"
   readonly property string installedStateFile: homeDir !== "" ? (homeDir + "/.local/share/watameen/omarchy-installed.json") : ""
-  // Pinned watameend SHA-256 for this plugin's release, so a manual ./install of
-  // this version is recognized even if omarchy-installed.json carries no version field.
-  readonly property string pinnedDaemonSha256: "2377ee139a672f26ce95dd5d2b25f94218d9e009326eca877764b6f663c87c35"
   // The plugin manifest version and the installed app version are tracked separately
   // so updating the plugin before the app still shows the update dot, and a newer
   // GitHub release updates the plugin first before running setup.
@@ -81,10 +78,6 @@ BarWidget {
         var explicit = st.version ? parseVersion(st.version) : null
         if (explicit !== null) {
           installedAppVersion = explicit
-          return
-        }
-        if (pluginVersion !== null && st.bins && st.bins.watameend === pinnedDaemonSha256) {
-          installedAppVersion = pluginVersion
           return
         }
         installedAppVersion = st.blocks ? [0, 1, 1] : [0, 1, 0]
