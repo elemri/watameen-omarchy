@@ -20,6 +20,7 @@ import tempfile
 import time
 
 DOWNLOADS = {'llama-cuda': ['https://github.com/ggml-org/llama.cpp/releases/download/b12457/llama-b12457-bin-ubuntu-cuda-12.8-x64.tar.gz', 'fd9637a722a4502f6e560891f2b96a44073ac12fd2c7affbed3c14fc20d39d67'], 'cudart': ['https://github.com/ggml-org/llama.cpp/releases/download/b12457/cudart-llama-b12457-bin-ubuntu-cuda-12.8-x64.tar.gz', '546226279899f1dba5cd07ca1648c8c6068f2f86670bfbe4f56e1d3ea7a366d6'], 'llama-vulkan': ['https://github.com/ggml-org/llama.cpp/releases/download/b12457/llama-b12457-bin-ubuntu-vulkan-x64.tar.gz', 'b202f0f6de49b204984da59c218b12678c1934386dfbf57ee33c0eee2070ee6b'], 'mmproj-F16.gguf': ['https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/mmproj-F16.gguf', 'cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864'], 'Qwen3.5-4B-Q4_K_M.gguf': ['https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf', '00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4'], 'gemma-4-e2b/gemma-4-E2B-it-mmproj.gguf': ['https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf/resolve/675cff42a74c774d6cb76f76d8eacb49b48c9b93/gemma-4-E2B-it-mmproj.gguf', '021059cce659fe7f9170d5599761d7bbaf644b798dab9503aca30dc43e6beb14'], 'gemma-4-e2b/gemma-4-E2B-it-q4_0.gguf': ['https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf/resolve/675cff42a74c774d6cb76f76d8eacb49b48c9b93/gemma-4-E2B_q4_0-it.gguf', 'fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634']}
+VERSION = '0.1.2'
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
 BIN = HOME / '.local/bin'
@@ -185,6 +186,122 @@ def offline_helper(root, cuda):
             (Path(tmp) / name).rename(root / name)
             (budget.cache / sha).unlink(missing_ok=True)
 
+"""A setup attempt owns its staged files and only the registration its picker created."""
+from contextlib import contextmanager
+import hashlib
+import shutil
+import os
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def digest(file):
+    with file.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def identity(path):
+    require(not any(p.is_symlink() for p in [path, *path.parents]), f'Not replacing symlink: {path}')
+    if not path.exists():
+        return None
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_mode & 0o777, stat.st_ctime_ns, digest(path)
+
+
+def model_identity(folder):
+    require(not folder.is_symlink(), 'Model location changed.')
+    if not folder.exists():
+        return None
+    return {p.relative_to(folder): (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns)
+            for p in [folder, *folder.rglob('*')] for st in [p.lstat()]}
+
+
+def replace(path, data, mode, expected):
+    if data is None:
+        require(identity(path) == expected, f'Changed during installation: {path}')
+        path.unlink(missing_ok=True)
+        return None
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(data)
+            f.flush()
+            tmp.chmod(mode)
+            written = tmp.stat()
+            require(identity(path) == expected, f'Changed during installation: {path}')
+            tmp.replace(path)
+            after = identity(path)
+            require(after and after[:3] == (written.st_dev, written.st_ino, mode) and after[-1] == hashlib.sha256(data).hexdigest(),
+                    f'Concurrent edit preserved: {path}')
+            return after
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+class SetupStopped(RuntimeError):
+    def __init__(self, code, message, *, reported=False):
+        super().__init__(message)
+        self.code = code
+        self.reported = reported
+
+
+@contextmanager
+def defer_interrupt():
+    # A Ctrl+C between a rename (or settings commit) and its rollback record loses the old state.
+    interrupted = False
+    def pending(*_):
+        nonlocal interrupted
+        interrupted = True
+    previous = signal.signal(signal.SIGINT, pending)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    if interrupted:
+        raise KeyboardInterrupt
+
+
+@contextmanager
+def registration(picker, temp):
+    receipt = Path(temp) / 'registration'
+    try:
+        yield dict(os.environ, WATAMEEN_SETUP_RECEIPT=str(receipt))
+    except BaseException:
+        if receipt.is_file():
+            subprocess.run([*picker, '--discard-created', receipt], check=True)
+        raise
+
+
+def verified_file(root, name, sha):
+    path = root / name
+    return (path.is_relative_to(root) and '..' not in path.parts and path.is_file()
+            and path.resolve().is_relative_to(root) and digest(path) == sha)
+
+
+def retained(root, stage, manifest, downloads):
+    # Registrations refer to fixed paths. Keep the files there across switches without
+    # copying gigabytes or trusting a previous manifest for the model's release pin.
+    files = manifest.get('files', {})
+    for name, pin in downloads.items():
+        source = root / name
+        dest = stage / name
+        if name.endswith('.gguf'):
+            if name in files and verified_file(root, name, pin[1]) and not source.is_symlink():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                os.link(source, dest)
+        elif manifest.get('downloads', {}).get(name) == pin and source.is_dir() and not source.is_symlink():
+            members = {str(p.relative_to(root)) for p in source.rglob('*') if not p.is_dir()}
+            recorded = {k for k in files if k.startswith(name + '/')}
+            if members and members == recorded and all(verified_file(root, k, files[k]) for k in members):
+                shutil.copytree(source, dest, symlinks=True, copy_function=os.link)
+
 REASONING_ONLY = ('The connected model server only reasoned and gave no answer words. Turn its reasoning off '
                   '(llama.cpp: llama-server --reasoning off) or choose another model, then run ./install again.')
 
@@ -348,7 +465,7 @@ def binds():
     return result
 
 
-def shortcut(confirmed=None, *, removed=False):
+def shortcut(confirmed=None, *, removed=False, noninteractive=False):
     bindings = binds()
     used = set()
     codes = d_codes()
@@ -382,15 +499,18 @@ def shortcut(confirmed=None, *, removed=False):
     require(72 not in used, 'Both shortcuts are taken. Keeping bindings unchanged.')
     if confirmed == KEYS[72]:
         return confirmed
-    try:
-        require(input('Super+D is taken. Use free Super+Alt+D instead? [y/N] ').lower() == 'y', 'Cancelled.')
-    except EOFError:
-        print(flush=True)
-        raise RuntimeError('Setup cancelled. No shortcut was changed.') from None
+    if noninteractive:
+        raise SetupStopped(2, 'Super+D is taken. Run ./install in a terminal to confirm Super+Alt+D.')
+    print('Super+D is taken. Use free Super+Alt+D instead? [y/N] ', end='', flush=True)
+    answer = sys.stdin.readline()
+    if not answer.endswith('\n'):
+        raise SetupStopped(2, 'Setup cancelled. No shortcut was changed.')
+    if answer.strip().lower() != 'y':
+        raise SetupStopped(130, 'Setup cancelled. No shortcut was changed.')
     return KEYS[72]
 
 
-def preflight():
+def preflight(*, noninteractive=False):
     require(platform.machine() == 'x86_64' and os.getenv('HYPRLAND_INSTANCE_SIGNATURE') and os.getenv('WAYLAND_DISPLAY'), 'Use x86-64 Omarchy in Hyprland.')
     for name in ('hyprctl', 'grim', 'slurp', 'wl-paste', 'curl', 'timeout'):
         require(shutil.which(name), f'Missing {name}')
@@ -408,7 +528,7 @@ def preflight():
         require(source.is_file() and not source.is_symlink() and os.access(source, os.X_OK), f'Missing executable {file.name}')
         require(b'WATAMEEN_MODEL_CLI=2' in source.read_bytes(), 'Both programs need model setup support.')
         require('not found' not in read('ldd', source), f'Missing shared libraries for {file.name}')
-    return shortcut()
+    return shortcut(noninteractive=noninteractive)
 
 
 def profile():
@@ -438,28 +558,34 @@ def devices(folder, kind, allow_cpu=False):
     listing = read(servers[0], '--list-devices', env=dict(os.environ, LD_LIBRARY_PATH=':'.join(map(str, libs))))
     prefix = 'CUDA' if kind == 'cuda' else 'Vulkan'
     require(allow_cpu or any(re.match(rf'\s*{prefix}\d+:', line) and not re.search('llvmpipe|software|lavapipe', line, re.I)
-                for line in listing.splitlines()), f'No usable {prefix} device. A local model is required.')
+                for line in listing.splitlines()), f'No usable {prefix} device for the suggested download. Choose a running local server instead.')
 
 
-def model(stage, accept_suggested_model=False):
-    if MODEL.exists():
-        manifest = json.loads((MODEL / 'verified.json').read_text())
-        if manifest['downloads'] == DOWNLOADS and all((MODEL / k).is_file() and digest(MODEL / k) == v for k, v in manifest['files'].items()):
-            if not manifest.get('server'):
-                devices(MODEL, manifest['profile'], bool(manifest.get('choice')) and manifest['profile'] == 'light')
+def model(stage, accept_suggested_model=False, *, update=False, option=None, env=None):
+    picker = [HERE / 'watameend', '--models', 'setup']
+    previous = subprocess.check_output([*picker, '--current'], text=True).strip()
+    record = MODEL / 'verified.json'
+    manifest = json.loads(record.read_text()) if record.is_file() else {}
+    if update and option not in ('--download', '--use-existing') and manifest.get('downloads') == DOWNLOADS:
+        backend = subprocess.check_output([*picker, '--check', previous], text=True).strip()
+        if backend == 'server':
+            return False
+        if all(verified_file(MODEL, k, v) for k, v in manifest['files'].items()):
+            kind = 'cuda' if backend == 'cuda' else 'light'
+            devices(MODEL, kind, previous not in ('auto', 'qwen', 'gemma') and kind == 'light')
             return False
     kind = profile()
     stage.mkdir()
     hybrid = kind == 'cuda' and any(p.read_text().strip() == '0x8086' for p in Path('/sys/class/drm').glob('card*/device/vendor'))
-    # The picker runs first: a model server already on this computer needs neither the llama.cpp runtime nor weights.
-    picker = [HERE / 'watameend', '--models', 'setup']
-    previous = subprocess.check_output([*picker, '--current'], text=True).strip()
-    options = ['--accept-suggested-model'] if accept_suggested_model else []
+    options = ['--accept-suggested-model'] if accept_suggested_model else [option] if option else []
     try:
-        selection = subprocess.check_output([*picker, '--install', kind, *options], text=True)
-    except subprocess.CalledProcessError:
-        # The picker already printed the reason on stderr.
-        raise RuntimeError('Run ./install in a terminal or approve the download with ./install --accept-suggested-model.') from None
+        selection = subprocess.check_output([*picker, '--install', kind, *options], text=True, env=env)
+    except subprocess.CalledProcessError as error:
+        if error.returncode in (130, -signal.SIGINT):
+            raise SetupStopped(130, 'Setup cancelled.', reported=error.returncode == 130) from None
+        if error.returncode == 2:
+            raise SetupStopped(2, 'Run ./install in a terminal to choose.', reported=bool(option)) from None
+        raise RuntimeError('Could not select a model.') from None
     mode = selection.splitlines()[-1] if selection.strip() else None
     preset = 'qwen' if kind == 'cuda' else 'gemma'
     require(mode == f'accept:{preset}' or re.fullmatch(r'(custom|server):[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}', mode or ''), 'Could not determine the model choice.')
@@ -467,13 +593,14 @@ def model(stage, accept_suggested_model=False):
     choice = mode.split(':', 1)[1] if mode.startswith(('custom:', 'server:')) else None
     budget = DownloadBudget()
     budget.cache = MODEL.parent / 'omarchy-downloads'
+    retained(MODEL, stage, manifest, DOWNLOADS)
     if not server:
         for name in DOWNLOADS:
-            if not name.endswith('.gguf') and ((name == 'llama-vulkan') == (kind == 'light') or hybrid):
+            if not name.endswith('.gguf') and not (stage / name).exists() and ((name == 'llama-vulkan') == (kind == 'light') or hybrid):
                 fetch(stage, name, budget)
         devices(stage, kind, bool(choice) and kind == 'light')
     for name in DOWNLOADS:
-        if not choice and name.endswith('.gguf') and name.startswith('gemma-4-e2b/') == (kind == 'light'):
+        if not choice and not (stage / name).exists() and name.endswith('.gguf') and name.startswith('gemma-4-e2b/') == (kind == 'light'):
             fetch(stage, name, budget)
     files = {str(p.relative_to(stage)): digest(p) for p in stage.rglob('*') if p.is_file()}
     (stage / 'verified.json').write_text(json.dumps(dict(downloads=DOWNLOADS, files=files, profile=kind, choice=choice, server=server, cached=sorted(budget.used))))
@@ -648,7 +775,7 @@ def stop():
         raise RuntimeError('Daemon is still running.')
 
 
-def start():
+def start(*, recovering=False):
     since = time.time_ns()
     process = subprocess.Popen([BIN / 'watameen', '--watch'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, start_new_session=True)
@@ -671,6 +798,9 @@ def start():
                                         continue
                                     if event.get('ev') == 'llama' and event.get('pid') == pid and event.get('t', 0) >= since / 1e9 - .001:
                                         if event.get('state') == 'ready' and event.get('warm') is True and process.poll() is None:
+                                            if not recovering:
+                                                saved = subprocess.check_output([HERE / 'watameend', '--models', 'setup', '--current'], text=True).strip()
+                                                require(event.get('model_id') == saved, 'The running AI differs from the saved choice.')
                                             return
                                         if event.get('state') == 'ready' and event.get('why') == 'reasoning':
                                             raise RuntimeError(REASONING_ONLY)
@@ -690,45 +820,7 @@ def start():
         raise
 
 
-def identity(path):
-    require(not any(p.is_symlink() for p in [path, *path.parents]), f'Not replacing symlink: {path}')
-    if not path.exists():
-        return None
-    stat = path.stat()
-    return stat.st_dev, stat.st_ino, stat.st_mode & 0o777, stat.st_ctime_ns, digest(path)
-
-
-def model_identity(folder):
-    require(not folder.is_symlink(), 'Model location changed.')
-    if not folder.exists():
-        return None
-    return {p.relative_to(folder): (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns)
-            for p in [folder, *folder.rglob('*')] for st in [p.lstat()]}
-
-
-def replace(path, data, mode, expected):
-    if data is None:
-        require(identity(path) == expected, f'Changed during installation: {path}')
-        path.unlink(missing_ok=True)
-        return None
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        tmp = Path(f.name)
-        try:
-            f.write(data)
-            f.flush()
-            tmp.chmod(mode)
-            written = tmp.stat()
-            require(identity(path) == expected, f'Changed during installation: {path}')
-            tmp.replace(path)
-            after = identity(path)
-            require(after and after[:3] == (written.st_dev, written.st_ino, mode) and after[-1] == hashlib.sha256(data).hexdigest(),
-                    f'Concurrent edit preserved: {path}')
-            return after
-        finally:
-            tmp.unlink(missing_ok=True)
-
-
-def run(remove, accept_suggested_model=False):
+def run(remove, accept_suggested_model=False, *, yes=False, option=None):
     for path in [*FILES, MODEL, RUN, SHARE / 'omarchy-installed.json']:
         require(path.is_absolute() and not any(p.is_symlink() for p in [path, *path.parents]), f'Not replacing symlink: {path}')
     parent = RUN.parent.lstat() if os.getenv('XDG_RUNTIME_DIR') else None
@@ -745,7 +837,7 @@ def run(remove, accept_suggested_model=False):
     old = json.loads(state.read_text()) if state.exists() else None
     if remove:
         require(old, 'No managed installation.')
-    key = old['key'] if remove else preflight()
+    key = old['key'] if remove else (preflight(noninteractive=True) if yes else preflight())
     changes, modes = {}, {}
     for file in FILES[2:]:
         block = snippet(file, key)
@@ -766,11 +858,11 @@ def run(remove, accept_suggested_model=False):
         changes[file] = None if remove else (HERE / file.name).read_bytes()
     for folder in (HOME / '.local', HOME / '.local/share', SHARE, BIN):
         folder.mkdir(mode=0o700, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=SHARE) as temp:
+    picker = [HERE / 'watameend', '--models', 'setup']
+    with tempfile.TemporaryDirectory(dir=SHARE) as temp, registration(picker, temp) as env:
         stage = Path(temp) / 'model'
         prior_model = model_identity(MODEL)
-        picker = [HERE / 'watameend', '--models', 'setup']
-        switch = not remove and model(stage, accept_suggested_model)
+        switch = not remove and model(stage, accept_suggested_model, update=bool(old), option=option, env=env)
         if switch:
             previous, choice, preset_kind = switch
         cached = json.loads((stage / 'verified.json').read_text()).get('cached', []) if switch and (stage / 'verified.json').is_file() else []
@@ -800,33 +892,34 @@ def run(remove, accept_suggested_model=False):
                     changes[file] = prior.read_bytes()
                     require(hashlib.sha256(changes[file]).hexdigest() == expected[0], 'Initial backup changed.')
                     modes[file] = expected[1]
-        changes[state] = None if remove else json.dumps(dict(key=key, initial=initial, originals=originals,
+        changes[state] = None if remove else json.dumps(dict(version=VERSION, key=key, initial=initial, originals=originals,
                                              blocks={f.name: hashlib.sha256(snippet(f, key)).hexdigest() for f in FILES[2:]}, bins={f.name: digest(HERE / f.name) for f in FILES[:2]})).encode()
         for file, record in before.items():
             if record:
                 saved = backup / file.name
                 require(not saved.is_symlink() and saved.is_file() and digest(saved) == record[-1], 'Incomplete rollback backup.')
         running = daemon()
-        stop()
         changed = {}
         moved_model = False
         try:
-            require(snapshot() == before and model_identity(MODEL) == prior_model, 'Installation changed during shutdown.')
-            if switch:
-                if MODEL.exists():
-                    MODEL.rename(backup / 'model')
-                stage.rename(MODEL)
-                moved_model = True
-            for file, data in changes.items():
-                mode = modes.get(file, 0o755 if file in FILES[:2] else (before[file][2] if before[file] else 0o600))
-                changed[file] = replace(file, data, mode, before[file])
-            read('hyprctl', 'reload')
-            require(not read('hyprctl', 'configerrors'), 'Hyprland configuration errors after reload.')
-            require(shortcut(key, removed=remove) == (None if remove else key), 'Shortcut did not take effect.')
-            if switch:
-                args = ['--activate', preset_kind, previous] if preset_kind else ['--switch', previous, choice]
-                subprocess.run([*picker, *args], check=True)
-                activated = True
+            with defer_interrupt():
+                stop()
+                require(snapshot() == before and model_identity(MODEL) == prior_model, 'Installation changed during shutdown.')
+                if switch:
+                    if MODEL.exists():
+                        MODEL.rename(backup / 'model')
+                    stage.rename(MODEL)
+                    moved_model = True
+                for file, data in changes.items():
+                    mode = modes.get(file, 0o755 if file in FILES[:2] else (before[file][2] if before[file] else 0o600))
+                    changed[file] = replace(file, data, mode, before[file])
+                read('hyprctl', 'reload')
+                require(not read('hyprctl', 'configerrors'), 'Hyprland configuration errors after reload.')
+                require(shortcut(key, removed=remove) == (None if remove else key), 'Shortcut did not take effect.')
+                if switch:
+                    args = ['--activate', preset_kind, previous] if preset_kind else ['--switch', previous, choice]
+                    subprocess.run([*picker, *args], check=True, env=env, start_new_session=True)
+                    activated = True
             if not remove:
                 start()
         except BaseException:
@@ -854,8 +947,8 @@ def run(remove, accept_suggested_model=False):
                     conflicts.append(MODEL)
             subprocess.run(['hyprctl', 'reload'], timeout=20)
             require(not conflicts, f'Concurrent edits preserved. Recover prior files from {backup}: {conflicts}')
-            if running:
-                start()
+            if running and not daemon():
+                start(recovering=True)
             raise
     if cached:
         cache = SHARE / 'omarchy-downloads'
@@ -863,24 +956,29 @@ def run(remove, accept_suggested_model=False):
             for sha in cached:
                 if re.fullmatch('[a-f0-9]{64}', sha):
                     (cache / sha).unlink(missing_ok=True)
-    if not remove and not switch and (MODEL / 'verified.json').is_file():
-        # Reusing a verified bundle never implies consent to switch System 1.
-        manifest = json.loads((MODEL / 'verified.json').read_text())
-        kind = manifest['profile']
-        if not manifest.get('choice') and subprocess.run([HERE / 'watameend', '--models', 'setup', '--installed', kind]).returncode:
-            print('Model registration failed. Retry with watameen models probe auto.', file=sys.stderr)
     print('Removed. Models, backups, key and local history retained.' if remove else f'Watameen: {key}. Optional: watameen setup')
 
 
 def main():
     parser = argparse.ArgumentParser(prog='./install', description='Install or update Watameen for Omarchy.', allow_abbrev=False)
+    parser.add_argument('--yes', action='store_true', help='never prompt; stop if a picture reader or shortcut needs a choice')
     options = parser.add_mutually_exclusive_group()
+    options.add_argument('--use-existing', dest='option', action='store_const', const='--use-existing', help='choose a local picture reader without downloading a model')
+    options.add_argument('--download', dest='option', action='store_const', const='--download', help='choose the suggested download even on update')
     options.add_argument('--accept-suggested-model', action='store_true',
                          help='accept the suggested model download (about 4.4 GB); shortcut changes still need approval')
     options.add_argument('--remove', help='remove Watameen and keep models and backups', action='store_true')
     args = parser.parse_args()
     try:
-        run(args.remove, args.accept_suggested_model)
+        option = args.option or ('--yes' if args.yes else None)
+        run(args.remove, args.accept_suggested_model, yes=args.yes, option=option)
+    except SetupStopped as error:
+        if not error.reported:
+            print(f'Watameen: {error}', file=sys.stderr)
+        sys.exit(error.code)
+    except KeyboardInterrupt:
+        print('Watameen: Setup cancelled.', file=sys.stderr)
+        sys.exit(130)
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError, tarfile.TarError, EOFError) as error:
         sys.exit(f'Watameen: {error}')
 

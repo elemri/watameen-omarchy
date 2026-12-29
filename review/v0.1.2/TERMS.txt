@@ -52,8 +52,8 @@ All rights not given in these terms stay with the author.
      weights. They are governed by their publishers' own licences and terms of use, which you accept
      by installing or using them. Read them before you do. Before offering a download, the
      installer and `watameen models setup` look for models already on your computer. That search
-     reads only this computer: local addresses (127.0.0.1) and files in your own folders. It sends
-     nothing off the computer.
+     reads only this computer: local addresses (127.0.0.1) and readable model files and metadata
+     on this computer, including Ollama's shared model folder. It sends nothing off the computer.
   c. Watameen works on the reader's computer with the local model. Optional checks use an AI you
      choose in `watameen setup` or `watameen settings set ai`: your own API key for Anthropic, OpenAI or
      Google (Gemini), or the command-line sign-in you already have for Claude or Codex. If
