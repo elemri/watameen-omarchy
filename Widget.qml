@@ -60,7 +60,7 @@ BarWidget {
   function check() {
     if (homeDir !== "") {
       if (!installProbe.running) installProbe.running = true
-      installedStateView.reload()
+      if (!stateProbe.running) stateProbe.running = true
     }
     if (uid === "") {
       status = "unknown"
@@ -73,9 +73,9 @@ BarWidget {
     deadline.restart()
   }
 
-  function refreshInstalledAppVersion() {
+  function refreshInstalledAppVersion(raw) {
     try {
-      var st = JSON.parse(installedStateView.text() || "")
+      var st = JSON.parse(raw || "")
       if (st && typeof st === "object") {
         var explicit = st.version ? parseVersion(st.version) : null
         if (explicit !== null) {
@@ -189,20 +189,21 @@ BarWidget {
       } catch (e) {
         root.pluginVersion = null
       }
-      root.refreshInstalledAppVersion()
       root.checkRelease()
     }
   }
 
-  FileView {
-    id: installedStateView
-    path: root.installedStateFile
-    blockLoading: false
-    watchChanges: true
-    printErrors: false
-    onLoaded: root.refreshInstalledAppVersion()
-    onLoadFailed: root.refreshInstalledAppVersion()
-    onFileChanged: reload()
+  Process {
+    id: stateProbe
+    command: ["/usr/bin/cat", root.installedStateFile]
+    clearEnvironment: true
+    environment: ({})
+    stdout: StdioCollector {
+      onStreamFinished: root.refreshInstalledAppVersion(text)
+    }
+    onExited: function(exitCode, exitStatus) {
+      if (exitStatus !== 0 || exitCode !== 0) root.installedAppVersion = null
+    }
   }
 
   Process {
