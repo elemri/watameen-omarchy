@@ -5,8 +5,8 @@ import qs.Commons as Commons
 import qs.Ui
 
 // Shows "Set up Watameen" until ~/.local/bin/watameen exists, then whether
-// Watameen's daemon runs for this user, and a dot when GitHub's latest release
-// of this repository is newer than the installed version. Loading the plugin
+// Watameen's daemon runs for this user, and a dot when this plugin or GitHub's
+// latest release is newer than the installed Watameen version. Loading the plugin
 // starts no daemon, downloads nothing, writes no file and changes no setting.
 // Once a day it makes one request to GitHub (api.github.com), which sees the
 // network address and nothing about what the user reads.
@@ -16,11 +16,22 @@ BarWidget {
 
   readonly property string releasePage: "https://github.com/elemri/watameen-omarchy/releases/latest"
   readonly property string releaseApi: "https://api.github.com/repos/elemri/watameen-omarchy/releases/latest"
-  // The wrapper's manifest version is pinned to the release's version at release time.
-  property var installedVersion: null
+  readonly property string installedStateFile: homeDir !== "" ? (homeDir + "/.local/share/watameen/omarchy-installed.json") : ""
+  // The plugin manifest version and the installed app version are tracked separately
+  // so updating the plugin before the app still shows the update dot, and a newer
+  // GitHub release updates the plugin first before running setup.
+  property var pluginVersion: null
+  property var installedAppVersion: null
   property var latestVersion: null
-  readonly property bool updateAvailable: installedVersion !== null && latestVersion !== null
-    && compareVersions(latestVersion, installedVersion) > 0
+  // When GitHub's latest published release is known, target that release rather
+  // than an unpublished newer plugin pin from the default branch. Defer the
+  // offline plugin fallback while the GitHub check is still in flight.
+  readonly property var targetVersion: latestVersion !== null ? latestVersion
+    : (releaseProbe.running ? null : pluginVersion)
+  readonly property bool remoteNewerThanPlugin: pluginVersion !== null && latestVersion !== null
+    && compareVersions(latestVersion, pluginVersion) > 0
+  readonly property bool updateAvailable: installed && installedAppVersion !== null && targetVersion !== null
+    && compareVersions(targetVersion, installedAppVersion) > 0
   readonly property string homeDir: Quickshell.env("HOME") || ""
   // Start true so the bar does not flash "Set up Watameen" before the first probe finishes.
   property bool installed: true
@@ -47,7 +58,10 @@ BarWidget {
   }
 
   function check() {
-    if (homeDir !== "" && !installProbe.running) installProbe.running = true
+    if (homeDir !== "") {
+      if (!installProbe.running) installProbe.running = true
+      if (!stateProbe.running) stateProbe.running = true
+    }
     if (uid === "") {
       status = "unknown"
       return
@@ -57,6 +71,22 @@ BarWidget {
     pending = true
     probe.running = true
     deadline.restart()
+  }
+
+  function refreshInstalledAppVersion(raw) {
+    try {
+      var st = JSON.parse(raw || "")
+      if (st && typeof st === "object") {
+        var explicit = st.version ? parseVersion(st.version) : null
+        if (explicit !== null) {
+          installedAppVersion = explicit
+          return
+        }
+        installedAppVersion = st.blocks ? [0, 1, 1] : [0, 1, 0]
+        return
+      }
+    } catch (e) {}
+    installedAppVersion = null
   }
 
   // "v1.2.3" or "1.2.3" as [1, 2, 3]; anything else, a hostile tag included, is null.
@@ -73,7 +103,7 @@ BarWidget {
   }
 
   function checkRelease() {
-    if (releaseProbe.running || installedVersion === null) return
+    if (releaseProbe.running || pluginVersion === null) return
     releaseDeadline.restart()
     releaseProbe.running = true
   }
@@ -81,6 +111,21 @@ BarWidget {
   // Opens Omarchy's own floating terminal so the user sees and answers everything.
   function startSetup() {
     Quickshell.execDetached(["/usr/bin/omarchy-launch-floating-terminal-with-presentation", "'" + setupScript.replace(/'/g, "'\\''") + "'"])
+  }
+
+  // Updates the plugin through Omarchy first when GitHub is ahead of this plugin,
+  // and passes --require-version on both routes whenever GitHub's latest release
+  // is known so a skipped update or an ahead unpublished checkout never installs
+  // the wrong release.
+  function startUpdate() {
+    var quotedSetup = "'" + setupScript.replace(/'/g, "'\\''") + "'"
+    var setupCmd = latestVersion !== null
+      ? (quotedSetup + " --require-version " + latestVersion.join("."))
+      : quotedSetup
+    var cmd = remoteNewerThanPlugin
+      ? ("omarchy plugin update io.github.elemri.watameen && " + setupCmd)
+      : setupCmd
+    Quickshell.execDetached(["/usr/bin/omarchy-launch-floating-terminal-with-presentation", cmd])
   }
 
   function openReleasePage() {
@@ -140,11 +185,24 @@ BarWidget {
     printErrors: false
     onLoaded: {
       try {
-        root.installedVersion = root.parseVersion(JSON.parse(text()).version)
+        root.pluginVersion = root.parseVersion(JSON.parse(text()).version)
       } catch (e) {
-        root.installedVersion = null
+        root.pluginVersion = null
       }
       root.checkRelease()
+    }
+  }
+
+  Process {
+    id: stateProbe
+    command: ["/usr/bin/cat", root.installedStateFile]
+    clearEnvironment: true
+    environment: ({})
+    stdout: StdioCollector {
+      onStreamFinished: root.refreshInstalledAppVersion(text)
+    }
+    onExited: function(exitCode, exitStatus) {
+      if (exitStatus !== 0 || exitCode !== 0) root.installedAppVersion = null
     }
   }
 
@@ -184,7 +242,7 @@ BarWidget {
 
   Timer {
     interval: 86400000
-    running: root.installedVersion !== null
+    running: root.pluginVersion !== null
     repeat: true
     onTriggered: root.checkRelease()
   }
@@ -220,15 +278,24 @@ BarWidget {
     // asking "what does this mean?". Above U+FFFF, so QML needs the surrogate pair.
     text: "\udb84\udf4b"
     dimmed: root.status !== "running"
-    tooltipText: (root.status === "running" ? "Watameen is running. Highlight text and press the shortcut its installer showed."
-      : root.status === "missing" ? "Watameen is not running. Press to open its download page."
-      : root.status === "checking" ? "Checking whether Watameen is running."
-      : "Could not tell whether Watameen is running. Press to open its download page.")
-      + (root.updateAvailable ? " A newer version is out. Press to open its release page." : "")
+    tooltipText: root.updateAvailable
+      ? (root.status === "running" ? "Watameen is running."
+        : root.status === "missing" ? "Watameen is not running."
+        : root.status === "checking" ? "Checking whether Watameen is running."
+        : "Could not tell whether Watameen is running.")
+        + " A newer version is out. Press to update Watameen."
+      : (root.status === "running" ? "Watameen is running. Highlight text and press the shortcut its installer showed."
+        : root.status === "missing" ? "Watameen is not running. Press to open its download page."
+        : root.status === "checking" ? "Checking whether Watameen is running."
+        : "Could not tell whether Watameen is running. Press to open its download page.")
 
     onPressed: function(b) {
-      if (b === Qt.LeftButton && (root.status !== "running" || root.updateAvailable)) root.openReleasePage()
-      else if (b === Qt.MiddleButton) root.check()
+      if (b === Qt.LeftButton) {
+        if (root.updateAvailable) root.startUpdate()
+        else if (root.status !== "running") root.openReleasePage()
+      } else if (b === Qt.MiddleButton) {
+        root.check()
+      }
     }
   }
 

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.elemri.watameen",
   "name": "Watameen",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "author": "elemri",
   "license": "MIT",
   "description": "Ask “What does this mean?” anywhere with Super+D. Highlight a word or phrase on a website, in a PDF or in any app, then press the shortcut. Watameen explains it in context so you can quickly grasp difficult ideas without losing your place. For a screenshot, press Super+D with nothing selected and draw a box around the part you want explained. After you add it, press “Set up Watameen” in the bar once: it uses the local AI you already have, or downloads one (about 4.3 GB).",
