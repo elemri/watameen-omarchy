@@ -39,7 +39,7 @@ against the SHA-256 printed here and stops everything after it if they differ:
 
 ```bash
 curl -fLO https://github.com/elemri/watameen-omarchy/releases/download/v0.1.2/watameen-0.1.2-omarchy-x86_64.tar.gz &&
-echo "679d82d116eac2976d84fe8da7c5f0b77811eac952d63f90e590cdbba399b4d7  watameen-0.1.2-omarchy-x86_64.tar.gz" | sha256sum -c - &&
+echo "bdd94f248400ad9e90571700d7999faad6cb3ae27eaea18bfc5a24db957641e3  watameen-0.1.2-omarchy-x86_64.tar.gz" | sha256sum -c - &&
 tar -xzf watameen-0.1.2-omarchy-x86_64.tar.gz &&
 cd watameen-0.1.2-omarchy-x86_64 &&
 ./install
