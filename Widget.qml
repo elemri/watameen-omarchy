@@ -4,7 +4,7 @@ import Quickshell.Io
 import qs.Commons as Commons
 import qs.Ui
 
-// Shows "Set up Watameen" until ~/.local/bin/watameen exists, then whether
+// Shows "Set up Watameen" until ~/.local/bin/watameen is executable, then whether
 // Watameen's daemon runs for this user, and a dot when this plugin or GitHub's
 // latest release is newer than the installed Watameen version. Loading the plugin
 // starts no daemon, downloads nothing, writes no file and changes no setting.
@@ -27,7 +27,7 @@ BarWidget {
   // than an unpublished newer plugin pin from the default branch. Defer the
   // offline plugin fallback while the GitHub check is still in flight.
   readonly property var targetVersion: latestVersion !== null ? latestVersion
-    : (releaseProbe.running ? null : pluginVersion)
+    : (releaseProbe.pending ? null : pluginVersion)
   readonly property bool remoteNewerThanPlugin: pluginVersion !== null && latestVersion !== null
     && compareVersions(latestVersion, pluginVersion) > 0
   readonly property bool updateAvailable: installed && installedAppVersion !== null && targetVersion !== null
@@ -39,10 +39,6 @@ BarWidget {
   readonly property string setupScript: decodeURIComponent(Qt.resolvedUrl("setup").toString().replace(/^file:\/\//, ""))
   // "checking", "running", "missing" or "unknown" (the check failed or ran past its deadline).
   property string status: "checking"
-  property bool timedOut: false
-  // True from a check's start until its result is set, so a probe that never
-  // started (and so never exits) still ends as unknown at the deadline.
-  property bool pending: false
 
   // pgrep -u needs the numeric user id; the session's runtime folder carries it
   // without reading the environment the check itself runs without.
@@ -59,18 +55,11 @@ BarWidget {
 
   function check() {
     if (homeDir !== "") {
-      if (!installProbe.running) installProbe.running = true
-      if (!stateProbe.running) stateProbe.running = true
+      installProbe.start()
+      stateProbe.start()
     }
-    if (uid === "") {
-      status = "unknown"
-      return
-    }
-    if (probe.running) return
-    timedOut = false
-    pending = true
-    probe.running = true
-    deadline.restart()
+    if (uid === "") status = "unknown"
+    else probe.start()
   }
 
   function refreshInstalledAppVersion(raw) {
@@ -103,29 +92,18 @@ BarWidget {
   }
 
   function checkRelease() {
-    if (releaseProbe.running || pluginVersion === null) return
-    releaseDeadline.restart()
-    releaseProbe.running = true
+    if (pluginVersion !== null) releaseProbe.start()
   }
 
-  // Opens Omarchy's own floating terminal so the user sees and answers everything.
-  function startSetup() {
-    Quickshell.execDetached(["/usr/bin/omarchy-launch-floating-terminal-with-presentation", "'" + setupScript.replace(/'/g, "'\\''") + "'"])
-  }
-
-  // Updates the plugin through Omarchy first when GitHub is ahead of this plugin,
-  // and passes --require-version on both routes whenever GitHub's latest release
-  // is known so a skipped update or an ahead unpublished checkout never installs
-  // the wrong release.
-  function startUpdate() {
-    var quotedSetup = "'" + setupScript.replace(/'/g, "'\\''") + "'"
-    var setupCmd = latestVersion !== null
-      ? (quotedSetup + " --require-version " + latestVersion.join("."))
-      : quotedSetup
-    var cmd = remoteNewerThanPlugin
-      ? ("omarchy plugin update io.github.elemri.watameen && " + setupCmd)
-      : setupCmd
-    Quickshell.execDetached(["/usr/bin/omarchy-launch-floating-terminal-with-presentation", cmd])
+  // Keep the click's version guard even if the daily release check finishes
+  // while the setup file is being checked.
+  function startSetup(update) {
+    if (setupProbe.pending || setupProbe.running) return
+    var cmd = "'" + setupScript.replace(/'/g, "'\\''") + "'"
+    if (update && latestVersion !== null) cmd += " --require-version " + latestVersion.join(".")
+    if (update && remoteNewerThanPlugin) cmd = "omarchy plugin update io.github.elemri.watameen && " + cmd
+    setupProbe.terminalCommand = cmd
+    setupProbe.start()
   }
 
   function openReleasePage() {
@@ -135,57 +113,43 @@ BarWidget {
   implicitWidth: needsSetup ? setupButton.implicitWidth : button.implicitWidth
   implicitHeight: needsSetup ? setupButton.implicitHeight : button.implicitHeight
 
-  Process {
+  Probe {
     id: probe
-    // Absolute path and an empty environment, so nothing in the session's
-    // PATH or variables can change what runs.
+    // No output parser: the daemon check uses only pgrep's exit status.
     command: ["/usr/bin/pgrep", "-x", "-c", "-u", root.uid, "watameend"]
-    clearEnvironment: true
-    environment: ({})
-    // No stdout or stderr parser: Quickshell discards both streams, and only
-    // the exit status is read.
-    onExited: function(exitCode, exitStatus) {
-      deadline.stop()
-      root.pending = false
-      if (root.timedOut) root.status = "unknown"
-      else if (exitStatus !== 0) root.status = "unknown"
-      else if (exitCode === 0) root.status = "running"
-      else if (exitCode === 1) root.status = "missing"
-      else root.status = "unknown"
-    }
+    onResult: code => root.status = code === 0 ? "running" : code === 1 ? "missing" : "unknown"
   }
 
-  Process {
+  FileProbe {
     id: installProbe
-    command: ["/usr/bin/test", "-x", root.homeDir + "/.local/bin/watameen"]
-    clearEnvironment: true
-    environment: ({})
-    onExited: function(exitCode, exitStatus) {
-      root.installed = exitStatus !== 0 || exitCode === 0
+    path: root.homeDir + "/.local/bin/watameen"
+    maxBytes: 64 * 1024 * 1024
+    executableOnly: true
+    onResult: code => {
+      if (code === 0 || code === 1) root.installed = code === 0
     }
   }
 
-  Timer {
-    id: deadline
-    interval: 2000
-    onTriggered: {
-      if (probe.running) {
-        root.timedOut = true
-        probe.signal(9)
-      } else if (root.pending) {
-        root.pending = false
-        root.status = "unknown"
-      }
+  FileProbe {
+    id: setupProbe
+    property string terminalCommand
+    path: root.setupScript
+    maxBytes: 64 * 1024
+    executableOnly: true
+    onResult: code => {
+      if (code === 0) Quickshell.execDetached(["/usr/bin/omarchy-launch-floating-terminal-with-presentation", terminalCommand])
     }
   }
 
-  FileView {
-    path: Qt.resolvedUrl("manifest.json").toString().replace(/^file:\/\//, "")
-    blockLoading: true
-    printErrors: false
-    onLoaded: {
+  FileProbe {
+    id: manifestProbe
+    path: decodeURIComponent(Qt.resolvedUrl("manifest.json").toString().replace(/^file:\/\//, ""))
+    maxBytes: 16 * 1024
+    stdout: StdioCollector { id: manifestJson; waitForEnd: true }
+    Component.onCompleted: start()
+    onResult: code => {
       try {
-        root.pluginVersion = root.parseVersion(JSON.parse(text()).version)
+        root.pluginVersion = code === 0 ? root.parseVersion(JSON.parse(manifestJson.text).version) : null
       } catch (e) {
         root.pluginVersion = null
       }
@@ -193,21 +157,17 @@ BarWidget {
     }
   }
 
-  Process {
+  FileProbe {
     id: stateProbe
-    command: ["/usr/bin/cat", root.installedStateFile]
-    clearEnvironment: true
-    environment: ({})
-    stdout: StdioCollector {
-      onStreamFinished: root.refreshInstalledAppVersion(text)
-    }
-    onExited: function(exitCode, exitStatus) {
-      if (exitStatus !== 0 || exitCode !== 0) root.installedAppVersion = null
-    }
+    path: root.installedStateFile
+    maxBytes: 16 * 1024
+    stdout: StdioCollector { id: stateJson; waitForEnd: true }
+    onResult: code => root.refreshInstalledAppVersion(code === 0 ? stateJson.text : "")
   }
 
-  Process {
+  Probe {
     id: releaseProbe
+    timeoutMs: 12000
     // Absolute path, empty environment and -q (no .curlrc) so nothing in the
     // session can change what runs or where it connects. HTTPS only, no
     // redirects, a size cap and a time cap; the request carries no cookie,
@@ -215,29 +175,14 @@ BarWidget {
     command: ["/usr/bin/curl", "-q", "-sS", "-f", "--proto", "=https", "--max-time", "10",
       "--max-filesize", "262144", "-H", "Accept: application/vnd.github+json",
       "-H", "User-Agent: watameen-omarchy-widget", root.releaseApi]
-    clearEnvironment: true
-    environment: ({})
-    stdout: StdioCollector {
-      onStreamFinished: {
-        var tag = null
-        try {
-          tag = JSON.parse(text.slice(0, 262144)).tag_name
-        } catch (e) {
-          tag = null
-        }
-        root.latestVersion = root.parseVersion(tag)
+    stdout: StdioCollector { id: releaseJson; waitForEnd: true }
+    onResult: code => {
+      try {
+        root.latestVersion = code === 0 ? root.parseVersion(JSON.parse(releaseJson.text).tag_name) : null
+      } catch (e) {
+        root.latestVersion = null
       }
     }
-    onExited: function(exitCode, exitStatus) {
-      releaseDeadline.stop()
-      if (exitStatus !== 0 || exitCode !== 0) root.latestVersion = null
-    }
-  }
-
-  Timer {
-    id: releaseDeadline
-    interval: 12000
-    onTriggered: if (releaseProbe.running) releaseProbe.signal(9)
   }
 
   Timer {
@@ -264,7 +209,7 @@ BarWidget {
     foreground: Commons.Color.accent
     tooltipText: "One step left: press to finish setting up Watameen."
     onPressed: function(b) {
-      if (b === Qt.LeftButton) root.startSetup()
+      if (b === Qt.LeftButton) root.startSetup(false)
       else if (b === Qt.MiddleButton) root.check()
     }
   }
@@ -291,7 +236,7 @@ BarWidget {
 
     onPressed: function(b) {
       if (b === Qt.LeftButton) {
-        if (root.updateAvailable) root.startUpdate()
+        if (root.updateAvailable) root.startSetup(true)
         else if (root.status !== "running") root.openReleasePage()
       } else if (b === Qt.MiddleButton) {
         root.check()

@@ -91,7 +91,7 @@ Run these in a terminal inside the user's Hyprland session. No administrator pri
 
 ## Dependencies
 
-- Bar item: Omarchy's shell (Quickshell) and `pgrep` from procps-ng, both part of Omarchy.
+- Bar item: Omarchy's shell (Quickshell), `pgrep` from procps-ng, Python 3 and curl.
 - Watameen: Python 3.12 or later, GTK 4.14 or later, gtk4-layer-shell, wl-clipboard, grim, slurp, curl, and a GPU
   that runs CUDA 12.8 (NVIDIA) or Vulkan for Watameen's own downloaded models (not required when connecting to a running
   local AI server or running a selected light-profile file on CPU). The model and its runtime are separate downloads
@@ -100,13 +100,17 @@ Run these in a terminal inside the user's Hyprland session. No administrator pri
 ## Privacy in full
 
 - The bar item sends no reading, highlight or setting anywhere. Every 15 seconds it checks locally whether
-  `~/.local/bin/watameen` exists (`/usr/bin/test -x`), whether `watameend` runs (`/usr/bin/pgrep`), and which app
-  version is installed. It opens Omarchy's terminal with `setup` only when you press **Set up Watameen** or press the
-  bar icon while the new-version dot is showing (updating the plugin first through Omarchy when a newer release is out).
+  `~/.local/bin/watameen` is executable, whether `watameend` runs (`/usr/bin/pgrep`), and which app version is installed.
+  Each local check has a two-second deadline. An isolated Python process accepts only regular files, not symbolic links.
+  It reads at most 16 KiB of installed state or plugin manifest plus one byte to detect overflow, and sends nothing to
+  the bar on overflow. It checks only metadata for the app command (up to 64 MiB) and `setup` (up to 64 KiB).
+  It opens Omarchy's terminal with `setup` only when you press **Set up Watameen** or press the bar icon while the
+  new-version dot is showing (updating the plugin first through Omarchy when a newer release is out).
 - Once a day (and once when the bar starts) it asks GitHub's latest-release endpoint for this repository
   (`api.github.com/repos/elemri/watameen-omarchy/releases/latest`) with `/usr/bin/curl`, to show the new-version dot.
   GitHub sees one request a day with your network address and no reading. The request carries no cookie, account or
-  identifier beyond a fixed `User-Agent`; only the release's tag is read from the answer. When the new-version dot is
+  identifier beyond a fixed `User-Agent`. The request is limited to 256 KiB and ten seconds, with a twelve-second
+  deadline in the bar. Only the release's tag is used from a successful response. When the new-version dot is
   showing, pressing the bar icon runs `setup` in Omarchy's terminal to update Watameen; otherwise pressing it when
   Watameen is not running opens the release page.
 - By default Watameen answers on your computer: highlights, screenshots and its local history stay there.
