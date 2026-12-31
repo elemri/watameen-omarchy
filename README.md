@@ -1,11 +1,6 @@
 # Watameen for Omarchy
 
-![A puzzled reader asks “What does that even mean?!!” Below, a river bank is the river’s edge, and the bank that approved a loan is the lender.](preview.png)
-
 ![Super+D explains bank beside a river, then in a loan. In a PDF about the Moon, a second check corrects a wrong first answer when Enter is pressed. A box drawn around a diagram gets an explanation, D adds detail, and Tab opens a follow-up question answered with a coin experiment.](preview.gif)
-
-<sub>An illustration, not a recording: the sentences and answers were written to show the idea. Real answers come from a
-model and can be wrong. [Same animation as MP4](post.mp4).</sub>
 
 Ask “What does this mean?” anywhere with Super+D. Highlight a word or phrase on a website, in a PDF or in any app, then press the shortcut. Watameen explains it in context so you can quickly grasp difficult ideas without losing your place. For a screenshot, press Super+D with nothing selected and draw a box around the part you want explained.
 
