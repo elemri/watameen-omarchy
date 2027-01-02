@@ -187,7 +187,8 @@ def wait_unwind(proc: subprocess.Popen | None):
             proc.wait()
 
 
-# Follows no link, waits on no pipe and reads nothing past the limit.
+# Follows no link, waits on no pipe and reads at most one byte past the limit, which
+# is how it notices a longer file.
 def read_file(path: Path, limit: int) -> bytes | None:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)

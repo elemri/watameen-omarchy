@@ -108,7 +108,8 @@ mkfifo "$state"
 refused --remove
 echo "setup removed a previous release only with a readable record of its programs"
 
-# The same unreadable record does not hold up an install, which names the shortcut from it.
+# After its installer returns, setup looks up the shortcut in the record without waiting
+# on a pipe. The stand-in installer does not read the record, as the real one does.
 keep 0.1.2
 timeout 5 /tmp/setup </dev/null >/tmp/output 2>&1
 grep -q "press Super+D" /tmp/output

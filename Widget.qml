@@ -41,13 +41,13 @@ BarWidget {
   readonly property string setupScript: decodeURIComponent(Qt.resolvedUrl("setup").toString().replace(/^file:\/\//, ""))
   // SHA-256 of the setup script shipped with this widget. Change both together;
   // tests/run fails when they differ.
-  readonly property string setupSha256: "1c67199fe17184b52511b7ec2f0855b0c6328a77edf24383b7eb4d79902caae7"
+  readonly property string setupSha256: "63960d680f1baedb6f32a637b557f34246997eb2c3ad223f5f3ab7fc7169851c"
   // Runs in the terminal after any plugin update. It travels inside the command
   // itself, so an update cannot replace it. It reads the script once, compares
   // those bytes and runs the same bytes, so a later change to the file is never
   // used. A 40-digit value is a release commit, whose own copy of the script git
-  // holds; otherwise it is the script's SHA-256. Both reads stop past 64 KiB, and
-  // one two-second deadline covers them.
+  // holds; otherwise it is the script's SHA-256. Each read takes at most 64 KiB and
+  // one byte more to detect overflow, and one two-second deadline covers both.
   readonly property string launcher: `
 import hashlib, os, signal, stat, subprocess, sys
 
