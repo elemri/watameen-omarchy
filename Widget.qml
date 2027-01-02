@@ -23,6 +23,8 @@ BarWidget {
   property var pluginVersion: null
   property var installedAppVersion: null
   property var latestVersion: null
+  // The exact commit latestVersion was published from. Set whenever latestVersion is.
+  property string releaseCommit: ""
   // When GitHub's latest published release is known, target that release rather
   // than an unpublished newer plugin pin from the default branch. Defer the
   // offline plugin fallback while the GitHub check is still in flight.
@@ -37,6 +39,63 @@ BarWidget {
   property bool installed: true
   readonly property bool needsSetup: !installed
   readonly property string setupScript: decodeURIComponent(Qt.resolvedUrl("setup").toString().replace(/^file:\/\//, ""))
+  // SHA-256 of the setup script shipped with this widget. Change both together;
+  // tests/run fails when they differ.
+  readonly property string setupSha256: "63960d680f1baedb6f32a637b557f34246997eb2c3ad223f5f3ab7fc7169851c"
+  // Runs in the terminal after any plugin update. It travels inside the command
+  // itself, so an update cannot replace it. It reads the script once, compares
+  // those bytes and runs the same bytes, so a later change to the file is never
+  // used. A 40-digit value is a release commit, whose own copy of the script git
+  // holds; otherwise it is the script's SHA-256. Each read takes at most 64 KiB and
+  // one byte more to detect overflow, and one two-second deadline covers both.
+  readonly property string launcher: `
+import hashlib, os, signal, stat, subprocess, sys
+
+path, expected, *args = sys.argv[1:]
+limit = 64 * 1024
+released = len(expected) == 40
+problem = 'is not the one expected'
+
+def late(*_):
+    raise TimeoutError
+
+signal.signal(signal.SIGALRM, late)
+signal.setitimer(signal.ITIMER_REAL, 2)
+try:
+    fd = os.open(path, os.O_PATH | os.O_NOFOLLOW)
+    source = f'/proc/self/fd/{fd}'
+    script = None
+    if stat.S_ISREG(os.fstat(fd).st_mode) and os.access(source, os.X_OK):
+        with open(source, 'rb') as stream:
+            script = stream.read(limit + 1)
+    if script is None or len(script) > limit:
+        problem = 'is not an executable file of at most 64 KiB'
+    elif released:
+        repository = os.path.join(os.path.dirname(path), '.git')
+        with subprocess.Popen(['/usr/bin/git', '--no-replace-objects', '--git-dir', repository, 'cat-file', 'blob',
+                               expected + ':setup'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}) as git:
+            try:
+                if script == git.stdout.read(limit + 1) and git.wait() == 0:
+                    problem = ''
+            finally:
+                git.kill()
+    elif hashlib.sha256(script).hexdigest() == expected:
+        problem = ''
+    # A timer left running would end the script: it survives execv.
+    signal.setitimer(signal.ITIMER_REAL, 0)
+except TimeoutError:
+    problem = 'could not be checked in two seconds'
+except OSError:
+    problem = 'is missing or cannot be read'
+if problem:
+    # Omarchy also reports success for an update the user skipped.
+    retry = 'If you skipped the update, nothing more is needed.\\nOtherwise, press' if released else 'Press'
+    sys.exit(f'Watameen was not set up: its setup script {problem}, so nothing from it ran.\\n{retry} Watameen '
+             'in the bar to try again. If that does not help, remove the plugin and add it again.')
+# Python ignores SIGPIPE, and a program it starts this way would inherit that.
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+os.execv('/bin/bash', ['/bin/bash', '-c', script, path, *args])
+`
   // "checking", "running", "missing" or "unknown" (the check failed or ran past its deadline).
   property string status: "checking"
 
@@ -95,15 +154,14 @@ BarWidget {
     if (pluginVersion !== null) releaseProbe.start()
   }
 
-  // Keep the click's version guard even if the daily release check finishes
-  // while the setup file is being checked.
   function startSetup(update) {
-    if (setupProbe.pending || setupProbe.running) return
-    var cmd = "'" + setupScript.replace(/'/g, "'\\''") + "'"
-    if (update && latestVersion !== null) cmd += " --require-version " + latestVersion.join(".")
-    if (update && remoteNewerThanPlugin) cmd = "omarchy plugin update io.github.elemri.watameen && " + cmd
-    setupProbe.terminalCommand = cmd
-    setupProbe.start()
+    var updatePlugin = update && remoteNewerThanPlugin
+    var args = ["/usr/bin/python3", "-I", "-S", "-B", "-c", launcher, setupScript,
+      updatePlugin ? releaseCommit : setupSha256]
+    if (update && latestVersion !== null) args.push("--require-version", latestVersion.join("."))
+    var cmd = args.map(arg => "'" + arg.replace(/'/g, "'\\''") + "'").join(" ")
+    if (updatePlugin) cmd = "omarchy plugin update io.github.elemri.watameen && " + cmd
+    Quickshell.execDetached(["/usr/bin/omarchy-launch-floating-terminal-with-presentation", cmd])
   }
 
   function openReleasePage() {
@@ -127,17 +185,6 @@ BarWidget {
     executableOnly: true
     onResult: code => {
       if (code === 0 || code === 1) root.installed = code === 0
-    }
-  }
-
-  FileProbe {
-    id: setupProbe
-    property string terminalCommand
-    path: root.setupScript
-    maxBytes: 64 * 1024
-    executableOnly: true
-    onResult: code => {
-      if (code === 0) Quickshell.execDetached(["/usr/bin/omarchy-launch-floating-terminal-with-presentation", terminalCommand])
     }
   }
 
@@ -176,12 +223,19 @@ BarWidget {
       "--max-filesize", "262144", "-H", "Accept: application/vnd.github+json",
       "-H", "User-Agent: watameen-omarchy-widget", root.releaseApi]
     stdout: StdioCollector { id: releaseJson; waitForEnd: true }
+    // Offer only a release whose tag GitHub has locked and which names its exact
+    // commit: without one, an updated setup script could not be checked.
     onResult: code => {
+      var version = null, commit = ""
       try {
-        root.latestVersion = code === 0 ? root.parseVersion(JSON.parse(releaseJson.text).tag_name) : null
-      } catch (e) {
-        root.latestVersion = null
-      }
+        var release = code === 0 ? JSON.parse(releaseJson.text) : {}
+        if (release.immutable === true && /^[0-9a-f]{40}$/.test(release.target_commitish)) {
+          version = root.parseVersion(release.tag_name)
+          commit = String(release.target_commitish)
+        }
+      } catch (e) {}
+      root.releaseCommit = commit
+      root.latestVersion = version
     }
   }
 

@@ -11,12 +11,11 @@ url="https://github.com/elemri/watameen-omarchy/releases/download/v$version/$nam
 terms="https://github.com/elemri/watameen-omarchy/blob/main/review/v$version/TERMS.txt"
 home="${XDG_DATA_HOME:-$HOME/.local/share}/watameen-app"
 archive="$home/$name.tar.gz"
-folder="$home/$name"
 prev_archive="$home/$prev_name.tar.gz"
-prev_folder="$home/$prev_name"
 
 yes=0
 remove=0
+previous=0
 mode=""
 require_version=""
 while (($#)); do
@@ -54,7 +53,7 @@ while (($#)); do
 done
 
 if [[ -n $require_version ]]; then
-  if ! python3 - "$version" "$require_version" <<'PY'
+  if ! /usr/bin/python3 -I -S -B - "$version" "$require_version" <<'PY'
 import re, sys
 def parse(s):
     m = re.fullmatch(r"v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})", s)
@@ -77,179 +76,62 @@ if ! flock -n 9; then
   exit 1
 fi
 
-# Verify that the cached folder contains the exact pinned file tree from the
-# SHA-256-verified archive, with no extra files or symlinks, before running it.
-verify_cache() {
-  local arc="$1" dir="$2" expected_sha="$3" top="$4"
-  python3 - "$arc" "$dir" "$expected_sha" "$top" <<'PY'
-import hashlib, os, sys, tarfile
-from pathlib import Path
-
-archive, folder, expected_sha, top = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
-if not archive.is_file() or archive.is_symlink():
-    sys.exit(1)
-with archive.open("rb") as f:
-    if hashlib.file_digest(f, "sha256").hexdigest() != expected_sha:
-        sys.exit(1)
-if not folder.is_dir() or folder.is_symlink():
-    sys.exit(1)
-
-expected_files = {}
-expected_dirs = set()
-with tarfile.open(archive, "r:gz") as tf:
-    prefix = top + "/"
-    for member in tf.getmembers():
-        if member.name == top or member.name == prefix:
-            continue
-        if not member.name.startswith(prefix):
-            sys.exit(1)
-        rel = Path(member.name[len(prefix):])
-        if rel.is_absolute() or ".." in rel.parts:
-            sys.exit(1)
-        for parent in rel.parents:
-            if parent != Path("."):
-                expected_dirs.add(parent)
-        if member.isdir():
-            expected_dirs.add(rel)
-        elif member.isfile():
-            extracted = tf.extractfile(member)
-            if extracted is None:
-                sys.exit(1)
-            expected_files[rel] = hashlib.file_digest(extracted, "sha256").hexdigest()
-        else:
-            sys.exit(1)
-
-actual_files = set()
-actual_dirs = set()
-for root, dirs, files in os.walk(folder, followlinks=False):
-    root_p = Path(root)
-    rel_root = root_p.relative_to(folder)
-    if rel_root != Path("."):
-        actual_dirs.add(rel_root)
-    for d in dirs:
-        p = root_p / d
-        if p.is_symlink():
-            sys.exit(1)
-    for fn in files:
-        p = root_p / fn
-        if p.is_symlink() or not p.is_file():
-            sys.exit(1)
-        rel = p.relative_to(folder)
-        actual_files.add(rel)
-        want = expected_files.get(rel)
-        if want is None:
-            sys.exit(1)
-        with p.open("rb") as f:
-            if hashlib.file_digest(f, "sha256").hexdigest() != want:
-                sys.exit(1)
-
-if actual_files != set(expected_files) or actual_dirs != expected_dirs:
-    sys.exit(1)
-for req in ("install", "watameend"):
-    p = folder / req
-    if not (p.is_file() and os.access(p, os.X_OK)):
-        sys.exit(1)
-PY
-}
-
-# Match the installed managed binaries against a verified cached release before
-# using a previous release's cache for --remove.
-matches_installed_bins() {
-  local dir="$1" state="$2"
-  python3 - "$dir" "$state" <<'PY'
-import hashlib, json, sys
-from pathlib import Path
-
-dir_p, state_p = Path(sys.argv[1]), Path(sys.argv[2])
-if not state_p.is_file() or state_p.is_symlink():
-    sys.exit(1)
-try:
-    bins = json.loads(state_p.read_text(encoding="utf-8")).get("bins", {})
-except Exception:
-    sys.exit(1)
-for name in ("watameen", "watameend"):
-    p = dir_p / name
-    if not p.is_file() or p.is_symlink():
-        sys.exit(1)
-    with p.open("rb") as f:
-        if hashlib.file_digest(f, "sha256").hexdigest() != bins.get(name):
-            sys.exit(1)
-PY
-}
-
 if (( remove )); then
   installed_state="$HOME/.local/share/watameen/omarchy-installed.json"
   if [[ ! -e $installed_state && ! -e "$HOME/.local/bin/watameen" ]]; then
     echo "Watameen is not installed."
     exit 0
   fi
-  remove_folder=""
-  if [[ -e $folder || -e $archive ]]; then
-    if ! verify_cache "$archive" "$folder" "$sha256" "$name"; then
-      echo "Cached Watameen release files are missing or changed. Cannot run ./install --remove safely." >&2
-      exit 1
-    fi
-    remove_folder="$folder"
-  elif [[ -e $prev_folder || -e $prev_archive ]]; then
-    if ! verify_cache "$prev_archive" "$prev_folder" "$prev_sha256" "$prev_name" || ! matches_installed_bins "$prev_folder" "$installed_state"; then
-      echo "Cached Watameen release files are missing or changed. Cannot run ./install --remove safely." >&2
-      exit 1
-    fi
-    remove_folder="$prev_folder"
-  else
-    echo "Cached Watameen release files are missing or changed. Cannot run ./install --remove safely." >&2
-    exit 1
+  if [[ ! -e $archive && -e $prev_archive ]]; then
+    archive="$prev_archive"
+    sha256="$prev_sha256"
+    name="$prev_name"
+    previous=1
   fi
-  cd "$remove_folder"
-  exec ./install --remove
-fi
-
-if [[ -e $folder || -e $archive ]]; then
-  if ! verify_cache "$archive" "$folder" "$sha256" "$name"; then
-    echo "Cached Watameen release files do not match the reviewed release. Remove $home and try again." >&2
-    exit 1
-  fi
-else
+elif [[ ! -e $archive && ! -L $archive ]]; then
   echo "Getting Watameen $version (3.7 MB)..."
-  work=$(mktemp -d "$home/.new-XXXXXX")
-  trap 'rm -rf "${work:-}"' EXIT
+  download=$(mktemp "$home/.new-XXXXXX")
+  trap 'rm -f "$download"' EXIT
   /usr/bin/curl -q -fL --progress-bar --proto =https --proto-redir =https --max-filesize 20000000 \
-    -o "$work/$name.tar.gz" "$url"
-  if ! printf '%s  %s\n' "$sha256" "$work/$name.tar.gz" | sha256sum --check --quiet -; then
+    -o "$download" "$url"
+  # Keeps a bad download out of the cache. What runs is checked again below.
+  if ! printf '%s  %s\n' "$sha256" "$download" | sha256sum --check --quiet -; then
     echo "The download does not match the reviewed release. Nothing was installed." >&2
     exit 1
   fi
-  tar -xzf "$work/$name.tar.gz" -C "$work"
-  if [[ ! -x $work/$name/install || ! -x $work/$name/watameend ]]; then
-    echo "The downloaded archive is incomplete. Nothing was installed." >&2
-    exit 1
-  fi
-  mv "$work/$name.tar.gz" "$archive"
-  mv "$work/$name" "$folder"
-  rm -rf "$work"
+  mv "$download" "$archive"
   trap - EXIT
-  if ! verify_cache "$archive" "$folder" "$sha256" "$name"; then
-    echo "Extracted Watameen release files failed verification. Nothing was installed." >&2
-    exit 1
-  fi
 fi
 
 script_path="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
-cd "$folder"
-exec python3 - "$yes" "$mode" "$terms" "$script_path" 3<&0 <<'PY'
+# Isolated, so a module in the folder setup was started from is never imported.
+exec /usr/bin/python3 -I -S -B - "$yes" "$mode" "$terms" "$script_path" "$remove" "$previous" "$archive" "$sha256" "$name" 3<&0 <<'PY'
 from contextlib import contextmanager
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tarfile
+import tempfile
 
 YES = sys.argv[1] == "1"
 MODE = sys.argv[2]
 TERMS = sys.argv[3]
 SETUP_PATH = sys.argv[4]
+REMOVE = sys.argv[5] == "1"
+PREVIOUS = sys.argv[6] == "1"
+ARCHIVE = Path(sys.argv[7])
+SHA256 = sys.argv[8]
+NAME = sys.argv[9]
+ARCHIVE_LIMIT = 20_000_000
+STATE_LIMIT = 16 * 1024
 INSTALLED_STATE = Path.home() / ".local/share/watameen/omarchy-installed.json"
 
 _DEFER_SIGNALS = False
@@ -305,37 +187,88 @@ def wait_unwind(proc: subprocess.Popen | None):
             proc.wait()
 
 
-def installed_shortcut() -> str:
+# Follows no link, waits on no pipe and reads at most one byte past the limit, which
+# is how it notices a longer file.
+def read_file(path: Path, limit: int) -> bytes | None:
     try:
-        if INSTALLED_STATE.is_file() and not INSTALLED_STATE.is_symlink():
-            key = json.loads(INSTALLED_STATE.read_text(encoding="utf-8")).get("key", "")
-            if key == "SUPER + ALT + D":
-                return "Super+Alt+D"
-    except Exception:
-        pass
-    return "Super+D"
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with open(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            data = stream.read(limit + 1)
+    except OSError:
+        return None
+    return data if len(data) <= limit else None
+
+
+def installed_state() -> dict:
+    try:
+        state = json.loads(read_file(INSTALLED_STATE, STATE_LIMIT) or b"{}")
+    except (ValueError, RecursionError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def installed_shortcut() -> str:
+    return "Super+Alt+D" if installed_state().get("key") == "SUPER + ALT + D" else "Super+D"
+
+
+# ./install reads its own folder again after it has waited for answers and a long
+# model download. So it runs from a private copy unpacked from the very bytes that
+# matched the pinned SHA-256, never from files that were only checked earlier.
+def unpack(work: Path) -> Path | None:
+    data = read_file(ARCHIVE, ARCHIVE_LIMIT)
+    if data is None or hashlib.sha256(data).hexdigest() != SHA256:
+        return None
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as release:
+        release.extractall(work, filter="data")
+    return work / NAME
+
+
+# A previous release may remove only the programs it installed itself.
+def matches_installed(folder: Path) -> bool:
+    bins = installed_state().get("bins")
+    return isinstance(bins, dict) and all(
+        hashlib.sha256((folder / name).read_bytes()).hexdigest() == bins.get(name) for name in ("watameen", "watameend"))
 
 
 def main():
+    work = Path(tempfile.mkdtemp(prefix=".run-", dir=ARCHIVE.parent))
+    try:
+        folder = unpack(work)
+        if REMOVE and (folder is None or PREVIOUS and not matches_installed(folder)):
+            sys.exit("Cached Watameen release files are missing or changed. Cannot run ./install --remove safely.")
+        if folder is None:
+            sys.exit(f"Cached Watameen release files do not match the reviewed release. Remove {ARCHIVE.parent} and try again.")
+        install(folder)
+    finally:
+        with defer_cancel():
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def install(folder: Path):
     global _ACTIVE_PROC, _FORWARDED_CANCEL
-    print(f"\nTerms: {TERMS}\n", flush=True)
-    cmd = ["./install"]
-    if YES:
-        cmd.append("--yes")
-    if MODE == "existing":
-        cmd.append("--use-existing")
-    elif MODE == "download":
-        cmd.append("--download")
+    cmd = [str(folder / "install")]
+    if REMOVE:
+        cmd.append("--remove")
+    else:
+        print(f"\nTerms: {TERMS}\n", flush=True)
+        if YES:
+            cmd.append("--yes")
+        if MODE == "existing":
+            cmd.append("--use-existing")
+        elif MODE == "download":
+            cmd.append("--download")
 
     # Inherit the original stdin directly (preserving EOF and single echo) while
     # isolating ./install in its own session so terminal Ctrl+C reaches only setup
-    # and is forwarded once, protecting ./install's rollback. Keep __pycache__ out
-    # of the verified release folder so verify_cache stays exact.
+    # and is forwarded once, protecting ./install's rollback. The Watameen it starts
+    # keeps this working folder, so it must outlive the private copy.
     _FORWARDED_CANCEL = False
     proc = subprocess.Popen(
         cmd,
+        cwd=ARCHIVE.parent,
         stdin=subprocess.DEVNULL if YES else 3,
-        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
         start_new_session=True,
     )
     _ACTIVE_PROC = proc
@@ -348,6 +281,8 @@ def main():
     finally:
         _ACTIVE_PROC = None
 
+    if REMOVE:
+        sys.exit(rc)
     if rc != 0:
         if rc != 130:
             retry_parts = [SETUP_PATH]
@@ -368,7 +303,7 @@ try:
 except KeyboardInterrupt:
     sys.stderr.write("\nCancelled.\n")
     sys.exit(130)
-except RuntimeError as exc:
+except (OSError, RuntimeError) as exc:
     sys.stderr.write(f"Watameen: {exc}\n")
     sys.exit(1)
 PY
