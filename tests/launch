@@ -4,6 +4,7 @@
 # replaced by the plugin update is verified from outside it before it is launched;
 # the same must hold for a script changed, linked or removed at any other time.
 set -euo pipefail
+[[ $(cat /control 2>/dev/null) == isolated && $HOME == /tmp/home ]] || { echo "Start this through tests/run." >&2; exit 1; }
 
 case="$1"
 export PLUGIN="$HOME/.config/omarchy/plugins/io.github.elemri.watameen" ANSWER=y
@@ -17,9 +18,9 @@ commit() {
   git -C "$origin" rev-parse HEAD
 }
 
-# Still announces the right version, so a check inside the script would pass.
-replace() {
-  sed -i '2i touch /tmp/ran' "$1"
+# One byte past the limit, and still a working script.
+oversize() {
+  head -c $((65537 - $(stat -c %s "$1"))) /dev/zero | tr '\0' '#' >> "$1"
 }
 
 mkdir -p "$origin" "${PLUGIN%/*}"
@@ -32,37 +33,54 @@ git clone -q "$origin" "$PLUGIN"
 cp /plugin/{manifest.json,setup} "$origin"
 release=$(commit "0.1.2")
 immutable=true
-: > /tmp/after-update
-
 ran=no
 opens=yes
+
+# What changes the plugin's setup script, what proves that it did, and the reason
+# the terminal then gives. The replaced script still announces the right version,
+# so a check inside it would pass.
+change=: left=: why="is not the one expected"
+case "$case" in
+  *-replaced) change='sed -i "2i touch /tmp/ran" "$PLUGIN/setup"' left='grep -q /tmp/ran "$PLUGIN/setup"' ;;
+  *-link) change='mv "$PLUGIN/setup" /tmp/setup; ln -s /tmp/setup "$PLUGIN/setup"' left='[[ -L $PLUGIN/setup ]]' ;;&
+  *-pipe) change='rm "$PLUGIN/setup"; mkfifo -m 755 "$PLUGIN/setup"' left='[[ -p $PLUGIN/setup ]]' ;;&
+  *-directory) change='rm "$PLUGIN/setup"; mkdir "$PLUGIN/setup"' left='[[ -d $PLUGIN/setup ]]' ;;&
+  *-mode) change='chmod -x "$PLUGIN/setup"' left='[[ -f $PLUGIN/setup && ! -x $PLUGIN/setup ]]' ;;&
+  *-link | *-pipe | *-directory | *-mode) why="is not an executable file" ;;
+  *-missing) change='rm "$PLUGIN/setup"' left='[[ ! -e $PLUGIN/setup ]]' why="is missing" ;;
+esac
 case "$case" in
   honest) ran=yes ;;
   newer-main) echo docs > "$origin/README.md"; commit docs >/dev/null; ran=yes ;;
-  replaced) replace "$origin/setup"; commit changed >/dev/null ;;
+  replaced) sed -i '2i touch /tmp/ran' "$origin/setup"; commit changed >/dev/null; left='grep -q /tmp/ran "$PLUGIN/setup"' ;;
   # The commit of the published 0.1.2, which this repository does not hold.
-  wrong-commit) release=dc786d63ecfd2c0c258ff5fc494083da1da4ea14 ;;
+  wrong-commit) release=dc786d63ecfd2c0c258ff5fc494083da1da4ea14; left='[[ $(git -C "$PLUGIN" cat-file -t $release 2>&1) == fatal:* ]]' ;;
+  oversized) oversize "$origin/setup"; release=$(commit oversized); why="is not an executable file of at most 64 KiB" ;;
+  stuck-git) change='rm "$PLUGIN/.git/HEAD"; mkfifo "$PLUGIN/.git/HEAD"' left='[[ -p $PLUGIN/.git/HEAD ]]' why="could not be checked in two seconds" ;;
   no-commit) release=main opens=no ;;
   unlocked) immutable=false opens=no ;;
   declined) ANSWER=n ;;
-  swapped-script) declare -f replace > /tmp/after-update; echo "replace $PLUGIN/setup" >> /tmp/after-update ;;
-  swapped-link) echo "mv $PLUGIN/setup /tmp/setup; ln -s /tmp/setup $PLUGIN/setup" > /tmp/after-update ;;
-  swapped-missing) echo "rm $PLUGIN/setup" > /tmp/after-update ;;
   button*) cp /plugin/{manifest.json,setup} "$PLUGIN" ;;&
   button) ran=yes ;;
-  button-replaced) replace "$PLUGIN/setup" ;;
-  button-link) mv "$PLUGIN/setup" /tmp/setup; ln -s /tmp/setup "$PLUGIN/setup" ;;
-  button-missing) rm "$PLUGIN/setup" ;;
+  button-oversized)
+    oversize "$PLUGIN/setup"
+    sed -i "s/$(sha256sum < /plugin/setup | cut -d' ' -f1)/$(sha256sum < "$PLUGIN/setup" | cut -d' ' -f1)/" "$PLUGIN/Widget.qml"
+    why="is not an executable file of at most 64 KiB" ;;
 esac
-sed -e "s/dc786d63ecfd2c0c258ff5fc494083da1da4ea14/$release/" -e "s/\"immutable\": true/\"immutable\": $immutable/" \
-  /plugin/tests/release.json > /tmp/release.json
-
-if [[ $case != button* ]]; then
+checkout=$(git -C "$origin" rev-parse HEAD)
+if [[ $case == button* ]]; then
+  : > /tmp/after-update
+  eval "$change"
+else
+  echo "$change" > /tmp/after-update
   mkdir -p "$HOME/.local/bin" "$HOME/.local/share/watameen"
   cp /usr/bin/true "$HOME/.local/bin/watameen"
   # What the 0.1.1 installer records.
   printf %s '{"key":"SUPER + D","blocks":{}}' > "$HOME/.local/share/watameen/omarchy-installed.json"
 fi
+if [[ $case == button* || $case == declined ]]; then checkout=$(git -C "$PLUGIN" rev-parse HEAD); fi
+sed -e "s/dc786d63ecfd2c0c258ff5fc494083da1da4ea14/$release/" -e "s/\"immutable\": true/\"immutable\": $immutable/" \
+  /plugin/tests/release.json > /tmp/release.json
 
 # The bar keeps running until the terminal's command has ended, as on a desktop.
 timeout 8 qs --no-color -p /shell/shell.qml > /tmp/bar &
@@ -76,12 +94,18 @@ if [[ $opens == no ]]; then
 fi
 cat /tmp/terminal.done
 echo
+# The case itself took place: the update landed, or did not, and the change is there.
+[[ $(cat "$PLUGIN/.git/refs/heads/main") == "$checkout" ]]
+eval "$left"
 [[ ! -e /tmp/ran ]]
 if [[ $ran == yes ]]; then
   [[ $(cat /tmp/downloads) == "$archive" ]]
+  grep -q "^refused" /tmp/terminal.done
   echo "$case: the real setup script ran and asked for its pinned archive"
 else
   [[ ! -e /tmp/downloads ]]
-  grep -q "Watameen was not set up" /tmp/terminal.done
-  echo "$case: nothing from the setup script ran"
+  grep -q "Watameen was not set up: its setup script $why" /tmp/terminal.done
+  skipped=$(grep -c "If you skipped the update, nothing more is needed" /tmp/terminal.done) || true
+  if [[ $case == button* ]]; then [[ $skipped == 0 ]]; else [[ $skipped == 1 ]]; fi
+  echo "$case: nothing from the setup script ran, because it $why"
 fi

@@ -41,36 +41,57 @@ BarWidget {
   readonly property string setupScript: decodeURIComponent(Qt.resolvedUrl("setup").toString().replace(/^file:\/\//, ""))
   // SHA-256 of the setup script shipped with this widget. Change both together;
   // tests/run fails when they differ.
-  readonly property string setupSha256: "6b2a0569baded61c6e8b53602e9d97987285d207c7e2af2964b6b12f030ed713"
+  readonly property string setupSha256: "1c67199fe17184b52511b7ec2f0855b0c6328a77edf24383b7eb4d79902caae7"
   // Runs in the terminal after any plugin update. It travels inside the command
   // itself, so an update cannot replace it. It reads the script once, compares
   // those bytes and runs the same bytes, so a later change to the file is never
   // used. A 40-digit value is a release commit, whose own copy of the script git
-  // holds; otherwise it is the script's SHA-256. The read stops past 64 KiB.
+  // holds; otherwise it is the script's SHA-256. Both reads stop past 64 KiB, and
+  // one two-second deadline covers them.
   readonly property string launcher: `
 import hashlib, os, signal, stat, subprocess, sys
 
 path, expected, *args = sys.argv[1:]
-script = None
+limit = 64 * 1024
+released = len(expected) == 40
+problem = 'is not the one expected'
+
+def late(*_):
+    raise TimeoutError
+
+signal.signal(signal.SIGALRM, late)
+signal.setitimer(signal.ITIMER_REAL, 2)
 try:
     fd = os.open(path, os.O_PATH | os.O_NOFOLLOW)
-    if stat.S_ISREG(os.fstat(fd).st_mode):
-        with open(f'/proc/self/fd/{fd}', 'rb') as stream:
-            script = stream.read(65537)
+    source = f'/proc/self/fd/{fd}'
+    script = None
+    if stat.S_ISREG(os.fstat(fd).st_mode) and os.access(source, os.X_OK):
+        with open(source, 'rb') as stream:
+            script = stream.read(limit + 1)
+    if script is None or len(script) > limit:
+        problem = 'is not an executable file of at most 64 KiB'
+    elif released:
+        repository = os.path.join(os.path.dirname(path), '.git')
+        with subprocess.Popen(['/usr/bin/git', '--no-replace-objects', '--git-dir', repository, 'cat-file', 'blob',
+                               expected + ':setup'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}) as git:
+            try:
+                if script == git.stdout.read(limit + 1) and git.wait() == 0:
+                    problem = ''
+            finally:
+                git.kill()
+    elif hashlib.sha256(script).hexdigest() == expected:
+        problem = ''
+    # A timer left running would end the script: it survives execv.
+    signal.setitimer(signal.ITIMER_REAL, 0)
+except TimeoutError:
+    problem = 'could not be checked in two seconds'
 except OSError:
-    pass
-if script is None:
-    sys.exit('Watameen was not set up: its setup script is missing or is not a regular file.')
-if len(expected) == 40:
-    repository = os.path.join(os.path.dirname(path), '.git')
-    release = subprocess.run(['/usr/bin/git', '--no-replace-objects', '--git-dir', repository, 'cat-file', 'blob',
-                              expected + ':setup'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={})
-    matches = release.returncode == 0 and script == release.stdout
-else:
-    matches = hashlib.sha256(script).hexdigest() == expected
-if not matches:
-    sys.exit('Watameen was not set up: its setup script is not the one expected, so nothing from it ran.\\n'
-             'Press Watameen in the bar to try again. If this repeats, remove the plugin and add it again.')
+    problem = 'is missing or cannot be read'
+if problem:
+    # Omarchy also reports success for an update the user skipped.
+    retry = 'If you skipped the update, nothing more is needed.\\nOtherwise, press' if released else 'Press'
+    sys.exit(f'Watameen was not set up: its setup script {problem}, so nothing from it ran.\\n{retry} Watameen '
+             'in the bar to try again. If that does not help, remove the plugin and add it again.')
 # Python ignores SIGPIPE, and a program it starts this way would inherit that.
 signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 os.execv('/bin/bash', ['/bin/bash', '-c', script, path, *args])

@@ -53,7 +53,7 @@ while (($#)); do
 done
 
 if [[ -n $require_version ]]; then
-  if ! python3 - "$version" "$require_version" <<'PY'
+  if ! /usr/bin/python3 -I -S -B - "$version" "$require_version" <<'PY'
 import re, sys
 def parse(s):
     m = re.fullmatch(r"v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})", s)
@@ -104,7 +104,8 @@ elif [[ ! -e $archive && ! -L $archive ]]; then
 fi
 
 script_path="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
-exec python3 - "$yes" "$mode" "$terms" "$script_path" "$remove" "$previous" "$archive" "$sha256" "$name" 3<&0 <<'PY'
+# Isolated, so a module in the folder setup was started from is never imported.
+exec /usr/bin/python3 -I -S -B - "$yes" "$mode" "$terms" "$script_path" "$remove" "$previous" "$archive" "$sha256" "$name" 3<&0 <<'PY'
 from contextlib import contextmanager
 import hashlib
 import io
@@ -130,6 +131,7 @@ ARCHIVE = Path(sys.argv[7])
 SHA256 = sys.argv[8]
 NAME = sys.argv[9]
 ARCHIVE_LIMIT = 20_000_000
+STATE_LIMIT = 16 * 1024
 INSTALLED_STATE = Path.home() / ".local/share/watameen/omarchy-installed.json"
 
 _DEFER_SIGNALS = False
@@ -185,30 +187,37 @@ def wait_unwind(proc: subprocess.Popen | None):
             proc.wait()
 
 
-def installed_shortcut() -> str:
+# Follows no link, waits on no pipe and reads nothing past the limit.
+def read_file(path: Path, limit: int) -> bytes | None:
     try:
-        if INSTALLED_STATE.is_file() and not INSTALLED_STATE.is_symlink():
-            key = json.loads(INSTALLED_STATE.read_text(encoding="utf-8")).get("key", "")
-            if key == "SUPER + ALT + D":
-                return "Super+Alt+D"
-    except Exception:
-        pass
-    return "Super+D"
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with open(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            data = stream.read(limit + 1)
+    except OSError:
+        return None
+    return data if len(data) <= limit else None
+
+
+def installed_state() -> dict:
+    try:
+        state = json.loads(read_file(INSTALLED_STATE, STATE_LIMIT) or b"{}")
+    except (ValueError, RecursionError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def installed_shortcut() -> str:
+    return "Super+Alt+D" if installed_state().get("key") == "SUPER + ALT + D" else "Super+D"
 
 
 # ./install reads its own folder again after it has waited for answers and a long
 # model download. So it runs from a private copy unpacked from the very bytes that
 # matched the pinned SHA-256, never from files that were only checked earlier.
 def unpack(work: Path) -> Path | None:
-    try:
-        fd = os.open(ARCHIVE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError:
-        return None
-    with open(fd, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        data = stream.read(ARCHIVE_LIMIT + 1)
-    if hashlib.sha256(data).hexdigest() != SHA256:
+    data = read_file(ARCHIVE, ARCHIVE_LIMIT)
+    if data is None or hashlib.sha256(data).hexdigest() != SHA256:
         return None
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as release:
         release.extractall(work, filter="data")
@@ -217,14 +226,9 @@ def unpack(work: Path) -> Path | None:
 
 # A previous release may remove only the programs it installed itself.
 def matches_installed(folder: Path) -> bool:
-    try:
-        if INSTALLED_STATE.is_symlink():
-            return False
-        bins = json.loads(INSTALLED_STATE.read_text(encoding="utf-8"))["bins"]
-        return all(hashlib.sha256((folder / name).read_bytes()).hexdigest() == bins[name]
-                   for name in ("watameen", "watameend"))
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
+    bins = installed_state().get("bins")
+    return isinstance(bins, dict) and all(
+        hashlib.sha256((folder / name).read_bytes()).hexdigest() == bins.get(name) for name in ("watameen", "watameend"))
 
 
 def main():

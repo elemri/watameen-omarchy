@@ -10,7 +10,10 @@ import os
 import pty
 import sys
 import termios
+import time
 
+if not os.path.exists("/control"):
+    sys.exit("Start this through tests/run.")
 name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
 if name == "curl":
     if args[-1].startswith("https://api.github.com/"):
@@ -18,9 +21,11 @@ if name == "curl":
         sys.exit(0)
     with open("/tmp/downloads", "a") as log:
         log.write(args[-1] + "\n")
+    time.sleep(2.2)  # a real download outlasts the launcher's two-second deadline
+    print("refused")
     sys.exit(22)
 if name == "omarchy-shell":
-    sys.exit(os.system("/bin/bash -eu /tmp/after-update"))
+    os.execv("/bin/bash", ["/bin/bash", "-eu", "/tmp/after-update"])
 
 screen = b""
 answers = {

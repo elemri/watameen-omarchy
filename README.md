@@ -101,11 +101,12 @@ Run these in a terminal inside the user's Hyprland session. No administrator pri
   the bar on overflow. It checks only metadata for the app command (up to 64 MiB).
   It opens Omarchy's terminal with `setup` only when you press **Set up Watameen** or press the bar icon while the
   new-version dot is showing (updating the plugin first through Omarchy when a newer release is out).
-- Before `setup` runs, the running bar item checks it against the SHA-256 written in `Widget.qml`. After a plugin update
-  it checks the new `setup` against the exact commit of the announced release instead. The check is part of the command
-  the bar already holds, so an update cannot replace it. It reads the file once (at most 64 KiB, regular files only, not
-  symbolic links) and runs those same bytes. Otherwise nothing from `setup` runs and the terminal says so. `setup` in
-  turn runs Watameen's installer only from a private copy, unpacked from the archive bytes that matched its SHA-256.
+- Before `setup` runs, the running bar item checks it against the SHA-256 written in `Widget.qml`. After a plugin
+  update it checks the new `setup` against the exact commit of the announced release instead. The check is part of the
+  command the bar already holds, so an update cannot replace it. It reads the file once (at most 64 KiB, executable
+  regular files only, not symbolic links) and runs those same bytes, and the check has a two-second deadline.
+  Otherwise nothing from `setup` runs and the terminal says so. `setup` in turn runs Watameen's installer only from a
+  private copy, unpacked from the archive bytes that matched its SHA-256.
 - Once a day (and once when the bar starts) it asks GitHub's latest-release endpoint for this repository
   (`api.github.com/repos/elemri/watameen-omarchy/releases/latest`) with `/usr/bin/curl`, to show the new-version dot.
   GitHub sees one request a day with your network address and no reading. The request carries no cookie, account or

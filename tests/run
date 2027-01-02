@@ -39,9 +39,9 @@ start() {
 }
 
 start probes probes.qml /bin/bash /plugin/tests/probes
-for case in honest newer-main replaced wrong-commit no-commit unlocked declined \
-  swapped-script swapped-link swapped-missing \
-  button button-replaced button-link button-missing; do
+for case in honest newer-main replaced wrong-commit no-commit unlocked declined oversized stuck-git \
+  swapped-{replaced,link,missing,mode,pipe,directory} \
+  button button-{replaced,link,missing,mode,pipe,directory,oversized}; do
   start "$case" press.qml /bin/bash /plugin/tests/launch "$case"
 done
 start unpacking press.qml /bin/bash /plugin/tests/unpacking

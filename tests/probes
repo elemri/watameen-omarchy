@@ -1,6 +1,7 @@
 #!/bin/bash
 # Runs inside tests/run's sandbox.
 set -euo pipefail
+[[ $(cat /control 2>/dev/null) == isolated && $HOME == /tmp/home ]] || { echo "Start this through tests/run." >&2; exit 1; }
 mkdir -p "$HOME/.local/bin" "$HOME/.local/share/watameen"
 cp /usr/bin/true "$HOME/.local/bin/watameen"
 state="$HOME/.local/share/watameen/omarchy-installed.json"

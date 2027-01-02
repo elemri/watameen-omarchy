@@ -2,6 +2,7 @@
 # Runs inside tests/run's sandbox: the setup script must run the release files it
 # checked, even when its kept files change while the installer waits for an answer.
 set -euo pipefail
+[[ $(cat /control 2>/dev/null) == isolated && $HOME == /tmp/home ]] || { echo "Start this through tests/run." >&2; exit 1; }
 
 home="$HOME/.local/share/watameen-app"
 state="$HOME/.local/share/watameen/omarchy-installed.json"
@@ -38,7 +39,7 @@ keep() {
 sum() { sha256sum "$1" | cut -d' ' -f1; }
 refused() {
   rm -f /tmp/ran-from
-  if /tmp/setup "$@" >/tmp/output 2>&1 </dev/null; then return 1; fi
+  if timeout 5 /tmp/setup "$@" >/tmp/output 2>&1 </dev/null; then return 1; fi
   grep -q "^Cached Watameen release files" /tmp/output
   [[ ! -e /tmp/ran-from ]]
 }
@@ -51,9 +52,14 @@ sed -e "s/^sha256=.*/sha256=$(sum /tmp/watameen-0.1.2-omarchy-x86_64.tar.gz)/" \
   -e "s/^prev_sha256=.*/prev_sha256=$(sum /tmp/watameen-0.1.1-omarchy-x86_64.tar.gz)/" /plugin/setup > /tmp/setup
 chmod +x /tmp/setup
 
+# Setup is started from a project whose modules carry the names it imports.
+mkdir /tmp/project
+echo 'open("/tmp/imported", "w")' | tee /tmp/project/{re,json,hashlib,tarfile}.py >/dev/null
+cd /tmp/project
+
 # Everything kept changes after the check and before the installer's last read.
 keep 0.1.2
-/tmp/setup </tmp/answers >/tmp/output 2>&1 &
+/tmp/setup --require-version 0.1.2 </tmp/answers >/tmp/output 2>&1 &
 exec 5>/tmp/answers
 waiting
 for kept in "$home"/*/watameen "$archive"; do echo changed > "$kept"; done
@@ -62,6 +68,7 @@ wait $!
 [[ $(cat "$HOME/.local/bin/watameen") == "programs of 0.1.2" ]]
 [[ ! -e $(cat /tmp/ran-from) ]]
 [[ -d $(cat /tmp/working-folder) ]]
+[[ ! -e /tmp/imported ]]
 echo "setup installed the programs it checked, not the ones changed later"
 
 # The changed archive stays refused, and so does a link to a good one.
@@ -91,6 +98,18 @@ keep 0.1.1
 printf '{"bins":{"watameen":"%s","watameend":"%s"}}' "$(sum /tmp/0.1.1/*/watameen)" "$(sum /tmp/0.1.1/*/watameend)" > "$state"
 /tmp/setup --remove >/dev/null
 [[ $(cat /tmp/removed-by) == "programs of 0.1.1" ]]
+truncate -s 16385 "$state"
+sed -i 's/\x0/ /g' "$state"
+refused --remove
 echo '{"bins":{}}' > "$state"
 refused --remove
+rm "$state"
+mkfifo "$state"
+refused --remove
+echo "setup removed a previous release only with a readable record of its programs"
+
+# The same unreadable record does not hold up an install, which names the shortcut from it.
+keep 0.1.2
+timeout 5 /tmp/setup </dev/null >/tmp/output 2>&1
+grep -q "press Super+D" /tmp/output
 echo "unpacking: setup ran only the release files it checked, for install, cancel and --remove"
