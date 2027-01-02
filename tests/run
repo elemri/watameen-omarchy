@@ -1,31 +1,57 @@
 #!/bin/bash
 # Run on Omarchy with Bubblewrap. Keep Quickshell away from the live desktop,
 # network, installed app and user files, including during failure tests.
+# Name cases to run only those.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-exec bwrap --unshare-all --die-with-parent --new-session --clearenv \
-  --setenv PATH /usr/bin --setenv HOME /tmp/home --setenv XDG_RUNTIME_DIR "/run/user/$(id -u)" \
-  --setenv LANG C.UTF-8 --setenv QT_QPA_PLATFORM offscreen --setenv QT_QUICK_BACKEND software \
-  --ro-bind /usr/bin /usr/bin --ro-bind /usr/lib /usr/lib --symlink usr/lib /lib64 \
-  --symlink usr/lib /lib --symlink usr/bin /bin --proc /proc --dev /dev --tmpfs /tmp \
-  --ro-bind /etc/fonts /etc/fonts --ro-bind /usr/share/fonts /usr/share/fonts \
-  --ro-bind /usr/share/fontconfig /usr/share/fontconfig \
-  --ro-bind /usr/share/omarchy/shell/Commons /shell/Commons \
-  --ro-bind /usr/share/omarchy/shell/Ui /shell/Ui \
-  --ro-bind Widget.qml /shell/Widget.qml --ro-bind Probe.qml /shell/Probe.qml \
-  --ro-bind FileProbe.qml /shell/FileProbe.qml --ro-bind manifest.json /shell/manifest.json \
-  --ro-bind setup /shell/setup --ro-bind tests/probes.qml /shell/shell.qml \
-  --ro-bind-data 3 /control --chdir /shell /bin/bash -eu 3<<<isolated <<'SANDBOX'
-if (echo changed >>/control) 2>/dev/null || [[ $(cat /control) != isolated ]]; then exit 1; fi
-mkdir -m 700 -p "$XDG_RUNTIME_DIR" "$HOME/.local/bin" "$HOME/.local/share/watameen"
-cp /usr/bin/true "$HOME/.local/bin/watameen"
-state="$HOME/.local/share/watameen/omarchy-installed.json"
-printf %s '{"key":"SUPER + D","blocks":{}}' > "$state"
-ln -s "$state" /tmp/link
-mkfifo /tmp/pipe
-printf '%-16384s' '{"version":"0.1.2"}' > /tmp/limit
-cp /tmp/limit /tmp/oversize
-truncate -s 67108865 /tmp/oversize
-chmod +x /tmp/pipe /tmp/oversize "$state"
-exec timeout 10 qs --no-color -p /shell/shell.qml
-SANDBOX
+only=" $* "
+
+sandbox() {
+  bwrap --unshare-all --die-with-parent --new-session --clearenv \
+    --setenv PATH /usr/share/omarchy/bin:/usr/bin --setenv OMARCHY_PATH /usr/share/omarchy \
+    --setenv HOME /tmp/home --setenv XDG_RUNTIME_DIR "/run/user/$(id -u)" \
+    --setenv LANG C.UTF-8 --setenv TERM xterm-256color \
+    --setenv QT_QPA_PLATFORM offscreen --setenv QT_QUICK_BACKEND software \
+    --ro-bind /usr/bin /usr/bin --ro-bind /usr/lib /usr/lib --symlink usr/lib /lib64 \
+    --symlink usr/lib /lib --symlink usr/bin /bin --proc /proc --dev /dev --tmpfs /tmp \
+    --ro-bind /etc/fonts /etc/fonts --ro-bind /usr/share/fonts /usr/share/fonts \
+    --ro-bind /usr/share/fontconfig /usr/share/fontconfig --ro-bind /usr/share/omarchy /usr/share/omarchy \
+    --ro-bind /usr/share/git-core /usr/share/git-core --ro-bind-try /usr/share/terminfo /usr/share/terminfo \
+    --ro-bind tests/stand-in /usr/bin/curl --ro-bind tests/stand-in /usr/bin/uwsm-app \
+    --ro-bind tests/stand-in /usr/bin/omarchy-shell \
+    --ro-bind /usr/share/omarchy/shell/Commons /shell/Commons --ro-bind /usr/share/omarchy/shell/Ui /shell/Ui \
+    --ro-bind Widget.qml /shell/Widget.qml --ro-bind Probe.qml /shell/Probe.qml \
+    --ro-bind FileProbe.qml /shell/FileProbe.qml --ro-bind manifest.json /shell/manifest.json \
+    --ro-bind setup /shell/setup --ro-bind "tests/$1" /shell/shell.qml --ro-bind . /plugin \
+    --ro-bind-data 3 /control --chdir /tmp /bin/bash -eu -c '
+      if (echo changed >>/control) 2>/dev/null || [[ $(cat /control) != isolated ]]; then exit 1; fi
+      mkdir -m 700 -p "$XDG_RUNTIME_DIR" "$HOME"
+      exec "$@"' sandbox "${@:2}" 3<<<isolated
+}
+
+results=$(mktemp -d)
+trap 'rm -rf "$results"' EXIT
+# Four at a time, so the run stays light on the desktop it shares.
+start() {
+  [[ $only == "  " || $only == *" $1 "* ]] || return 0
+  while (($(jobs -rp | wc -l) >= 4)); do wait -n || true; done
+  (sandbox "${@:2}" >"$results/$1" 2>&1 && mv "$results/$1" "$results/$1.passed") &
+}
+
+start probes probes.qml /bin/bash /plugin/tests/probes
+for case in honest newer-main replaced wrong-commit no-commit unlocked declined \
+  swapped-script swapped-link swapped-missing \
+  button button-replaced button-link button-missing; do
+  start "$case" press.qml /bin/bash /plugin/tests/launch "$case"
+done
+start unpacking press.qml /bin/bash /plugin/tests/unpacking
+wait
+
+failed=0
+for result in "$results"/*; do
+  case "$result" in
+    *.passed) tail -n 1 "$result" ;;
+    *) failed=1; echo "FAILED ${result##*/}"; cat "$result" ;;
+  esac
+done
+exit "$failed"

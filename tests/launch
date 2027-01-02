@@ -1,0 +1,87 @@
+#!/bin/bash
+# Runs inside tests/run's sandbox: presses the bar's button and checks whether
+# anything from the setup script ran. The marketplace review requires that a script
+# replaced by the plugin update is verified from outside it before it is launched;
+# the same must hold for a script changed, linked or removed at any other time.
+set -euo pipefail
+
+case="$1"
+export PLUGIN="$HOME/.config/omarchy/plugins/io.github.elemri.watameen" ANSWER=y
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@localhost GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@localhost
+origin=/tmp/origin
+archive=https://github.com/elemri/watameen-omarchy/releases/download/v0.1.2/watameen-0.1.2-omarchy-x86_64.tar.gz
+
+commit() {
+  git -C "$origin" add -A
+  git -C "$origin" commit -qm "$1"
+  git -C "$origin" rev-parse HEAD
+}
+
+# Still announces the right version, so a check inside the script would pass.
+replace() {
+  sed -i '2i touch /tmp/ran' "$1"
+}
+
+mkdir -p "$origin" "${PLUGIN%/*}"
+cp /plugin/{Widget.qml,Probe.qml,FileProbe.qml,manifest.json,setup} "$origin"
+git -C "$origin" init -q -b main
+sed -i 's/"version": "0.1.2"/"version": "0.1.1"/' "$origin/manifest.json"
+sed -i 's/^version=0.1.2$/version=0.1.1/' "$origin/setup"
+commit "0.1.1" >/dev/null
+git clone -q "$origin" "$PLUGIN"
+cp /plugin/{manifest.json,setup} "$origin"
+release=$(commit "0.1.2")
+immutable=true
+: > /tmp/after-update
+
+ran=no
+opens=yes
+case "$case" in
+  honest) ran=yes ;;
+  newer-main) echo docs > "$origin/README.md"; commit docs >/dev/null; ran=yes ;;
+  replaced) replace "$origin/setup"; commit changed >/dev/null ;;
+  # The commit of the published 0.1.2, which this repository does not hold.
+  wrong-commit) release=dc786d63ecfd2c0c258ff5fc494083da1da4ea14 ;;
+  no-commit) release=main opens=no ;;
+  unlocked) immutable=false opens=no ;;
+  declined) ANSWER=n ;;
+  swapped-script) declare -f replace > /tmp/after-update; echo "replace $PLUGIN/setup" >> /tmp/after-update ;;
+  swapped-link) echo "mv $PLUGIN/setup /tmp/setup; ln -s /tmp/setup $PLUGIN/setup" > /tmp/after-update ;;
+  swapped-missing) echo "rm $PLUGIN/setup" > /tmp/after-update ;;
+  button*) cp /plugin/{manifest.json,setup} "$PLUGIN" ;;&
+  button) ran=yes ;;
+  button-replaced) replace "$PLUGIN/setup" ;;
+  button-link) mv "$PLUGIN/setup" /tmp/setup; ln -s /tmp/setup "$PLUGIN/setup" ;;
+  button-missing) rm "$PLUGIN/setup" ;;
+esac
+sed -e "s/dc786d63ecfd2c0c258ff5fc494083da1da4ea14/$release/" -e "s/\"immutable\": true/\"immutable\": $immutable/" \
+  /plugin/tests/release.json > /tmp/release.json
+
+if [[ $case != button* ]]; then
+  mkdir -p "$HOME/.local/bin" "$HOME/.local/share/watameen"
+  cp /usr/bin/true "$HOME/.local/bin/watameen"
+  # What the 0.1.1 installer records.
+  printf %s '{"key":"SUPER + D","blocks":{}}' > "$HOME/.local/share/watameen/omarchy-installed.json"
+fi
+
+# The bar keeps running until the terminal's command has ended, as on a desktop.
+timeout 8 qs --no-color -p /shell/shell.qml > /tmp/bar &
+bar=$!
+until [[ -e /tmp/terminal.done ]] || ! kill -0 "$bar" 2>/dev/null; do sleep 0.02; done
+cat /tmp/bar
+if [[ $opens == no ]]; then
+  grep -q "No update offered" /tmp/bar
+  echo "$case: no update offered"
+  exit 0
+fi
+cat /tmp/terminal.done
+echo
+[[ ! -e /tmp/ran ]]
+if [[ $ran == yes ]]; then
+  [[ $(cat /tmp/downloads) == "$archive" ]]
+  echo "$case: the real setup script ran and asked for its pinned archive"
+else
+  [[ ! -e /tmp/downloads ]]
+  grep -q "Watameen was not set up" /tmp/terminal.done
+  echo "$case: nothing from the setup script ran"
+fi

@@ -28,7 +28,6 @@ ShellRoot {
       if (child instanceof FileProbe) {
         files.push(child)
         if (child.path === widget.installedStateFile) stateFile = child
-        if (child.path === widget.setupScript) continue
       }
       ++startup
       child.result.connect(ready)
@@ -40,7 +39,7 @@ ShellRoot {
     require(widget.status === "missing", "pgrep did not finish")
     require(widget.installed && widget.updateAvailable && String(widget.installedAppVersion) === "0,1,1",
             "offline update check did not recognize the legacy installation")
-    require(files.length === 4, "expected state, manifest, app and setup checks")
+    require(files.length === 3, "expected state, manifest and app checks")
     for (let file of files) {
       file.result.connect(code => checkFile(file, code))
     }
@@ -74,7 +73,7 @@ ShellRoot {
     if (--remaining !== 0) return
     require(!widget.installed && !widget.updateAvailable && widget.pluginVersion === null
             && widget.installedAppVersion === null, "kept stale state for " + file.path)
-    console.log("Rejected", file.path, "on all four paths")
+    console.log("Rejected", file.path, "on all three paths")
     ++step
     Qt.callLater(next)
   }

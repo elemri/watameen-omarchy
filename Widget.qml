@@ -23,6 +23,8 @@ BarWidget {
   property var pluginVersion: null
   property var installedAppVersion: null
   property var latestVersion: null
+  // The exact commit latestVersion was published from. Set whenever latestVersion is.
+  property string releaseCommit: ""
   // When GitHub's latest published release is known, target that release rather
   // than an unpublished newer plugin pin from the default branch. Defer the
   // offline plugin fallback while the GitHub check is still in flight.
@@ -37,6 +39,42 @@ BarWidget {
   property bool installed: true
   readonly property bool needsSetup: !installed
   readonly property string setupScript: decodeURIComponent(Qt.resolvedUrl("setup").toString().replace(/^file:\/\//, ""))
+  // SHA-256 of the setup script shipped with this widget. Change both together;
+  // tests/run fails when they differ.
+  readonly property string setupSha256: "6b2a0569baded61c6e8b53602e9d97987285d207c7e2af2964b6b12f030ed713"
+  // Runs in the terminal after any plugin update. It travels inside the command
+  // itself, so an update cannot replace it. It reads the script once, compares
+  // those bytes and runs the same bytes, so a later change to the file is never
+  // used. A 40-digit value is a release commit, whose own copy of the script git
+  // holds; otherwise it is the script's SHA-256. The read stops past 64 KiB.
+  readonly property string launcher: `
+import hashlib, os, signal, stat, subprocess, sys
+
+path, expected, *args = sys.argv[1:]
+script = None
+try:
+    fd = os.open(path, os.O_PATH | os.O_NOFOLLOW)
+    if stat.S_ISREG(os.fstat(fd).st_mode):
+        with open(f'/proc/self/fd/{fd}', 'rb') as stream:
+            script = stream.read(65537)
+except OSError:
+    pass
+if script is None:
+    sys.exit('Watameen was not set up: its setup script is missing or is not a regular file.')
+if len(expected) == 40:
+    repository = os.path.join(os.path.dirname(path), '.git')
+    release = subprocess.run(['/usr/bin/git', '--no-replace-objects', '--git-dir', repository, 'cat-file', 'blob',
+                              expected + ':setup'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={})
+    matches = release.returncode == 0 and script == release.stdout
+else:
+    matches = hashlib.sha256(script).hexdigest() == expected
+if not matches:
+    sys.exit('Watameen was not set up: its setup script is not the one expected, so nothing from it ran.\\n'
+             'Press Watameen in the bar to try again. If this repeats, remove the plugin and add it again.')
+# Python ignores SIGPIPE, and a program it starts this way would inherit that.
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+os.execv('/bin/bash', ['/bin/bash', '-c', script, path, *args])
+`
   // "checking", "running", "missing" or "unknown" (the check failed or ran past its deadline).
   property string status: "checking"
 
@@ -95,15 +133,14 @@ BarWidget {
     if (pluginVersion !== null) releaseProbe.start()
   }
 
-  // Keep the click's version guard even if the daily release check finishes
-  // while the setup file is being checked.
   function startSetup(update) {
-    if (setupProbe.pending || setupProbe.running) return
-    var cmd = "'" + setupScript.replace(/'/g, "'\\''") + "'"
-    if (update && latestVersion !== null) cmd += " --require-version " + latestVersion.join(".")
-    if (update && remoteNewerThanPlugin) cmd = "omarchy plugin update io.github.elemri.watameen && " + cmd
-    setupProbe.terminalCommand = cmd
-    setupProbe.start()
+    var updatePlugin = update && remoteNewerThanPlugin
+    var args = ["/usr/bin/python3", "-I", "-S", "-B", "-c", launcher, setupScript,
+      updatePlugin ? releaseCommit : setupSha256]
+    if (update && latestVersion !== null) args.push("--require-version", latestVersion.join("."))
+    var cmd = args.map(arg => "'" + arg.replace(/'/g, "'\\''") + "'").join(" ")
+    if (updatePlugin) cmd = "omarchy plugin update io.github.elemri.watameen && " + cmd
+    Quickshell.execDetached(["/usr/bin/omarchy-launch-floating-terminal-with-presentation", cmd])
   }
 
   function openReleasePage() {
@@ -127,17 +164,6 @@ BarWidget {
     executableOnly: true
     onResult: code => {
       if (code === 0 || code === 1) root.installed = code === 0
-    }
-  }
-
-  FileProbe {
-    id: setupProbe
-    property string terminalCommand
-    path: root.setupScript
-    maxBytes: 64 * 1024
-    executableOnly: true
-    onResult: code => {
-      if (code === 0) Quickshell.execDetached(["/usr/bin/omarchy-launch-floating-terminal-with-presentation", terminalCommand])
     }
   }
 
@@ -176,12 +202,19 @@ BarWidget {
       "--max-filesize", "262144", "-H", "Accept: application/vnd.github+json",
       "-H", "User-Agent: watameen-omarchy-widget", root.releaseApi]
     stdout: StdioCollector { id: releaseJson; waitForEnd: true }
+    // Offer only a release whose tag GitHub has locked and which names its exact
+    // commit: without one, an updated setup script could not be checked.
     onResult: code => {
+      var version = null, commit = ""
       try {
-        root.latestVersion = code === 0 ? root.parseVersion(JSON.parse(releaseJson.text).tag_name) : null
-      } catch (e) {
-        root.latestVersion = null
-      }
+        var release = code === 0 ? JSON.parse(releaseJson.text) : {}
+        if (release.immutable === true && /^[0-9a-f]{40}$/.test(release.target_commitish)) {
+          version = root.parseVersion(release.tag_name)
+          commit = String(release.target_commitish)
+        }
+      } catch (e) {}
+      root.releaseCommit = commit
+      root.latestVersion = version
     }
   }
 

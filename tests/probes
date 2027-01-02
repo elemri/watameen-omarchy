@@ -1,0 +1,15 @@
+#!/bin/bash
+# Runs inside tests/run's sandbox.
+set -euo pipefail
+mkdir -p "$HOME/.local/bin" "$HOME/.local/share/watameen"
+cp /usr/bin/true "$HOME/.local/bin/watameen"
+state="$HOME/.local/share/watameen/omarchy-installed.json"
+printf %s '{"key":"SUPER + D","blocks":{}}' > "$state"
+ln -s "$state" /tmp/link
+mkfifo /tmp/pipe
+printf '%-16384s' '{"version":"0.1.2"}' > /tmp/limit
+cp /tmp/limit /tmp/oversize
+truncate -s 67108865 /tmp/oversize
+chmod +x /tmp/pipe /tmp/oversize "$state"
+echo '{}' > /tmp/release.json
+timeout 10 qs --no-color -p /shell/shell.qml

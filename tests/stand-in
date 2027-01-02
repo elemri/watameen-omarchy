@@ -1,0 +1,47 @@
+#!/usr/bin/python3
+"""Stands in for the three programs a sandbox without network or desktop lacks.
+
+curl answers the release check with the recorded response and refuses, but notes,
+every download. omarchy-shell is where a finished plugin update reloads the bar; a
+case may change the plugin there, just before setup would start. uwsm-app runs the
+terminal's command in a pseudo-terminal and answers what a person would.
+"""
+import os
+import pty
+import sys
+import termios
+
+name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
+if name == "curl":
+    if args[-1].startswith("https://api.github.com/"):
+        print(open("/tmp/release.json").read())
+        sys.exit(0)
+    with open("/tmp/downloads", "a") as log:
+        log.write(args[-1] + "\n")
+    sys.exit(22)
+if name == "omarchy-shell":
+    sys.exit(os.system("/bin/bash -eu /tmp/after-update"))
+
+screen = b""
+answers = {
+    b":\x1b[K": b"q",  # git's pager
+    b"Update io.github.elemri.watameen?": os.environ["ANSWER"].encode(),
+    "\u25cf ".encode(): b" ",  # Omarchy's Done or Failed
+}
+
+
+def read(fd):
+    global screen
+    if not screen:
+        termios.tcsetwinsize(fd, (40, 120))  # gum draws nothing in a terminal without a size
+    data = os.read(fd, 65536)
+    screen += data
+    for question in [q for q in answers if q in screen]:
+        os.write(fd, answers.pop(question))
+    return data
+
+
+with open("/tmp/terminal", "wb") as log:
+    os.dup2(log.fileno(), 1)
+    pty.spawn(args[args.index("-e") + 1:], read)
+os.rename("/tmp/terminal", "/tmp/terminal.done")
